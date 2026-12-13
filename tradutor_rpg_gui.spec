@@ -1,12 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_all
 
+ctk_datas, ctk_binaries, ctk_hiddenimports = collect_all('customtkinter')
 
 a = Analysis(
     ['tradutor_rpg_gui.py'],
     pathex=[],
-    binaries=[],
-    datas=[],
-    hiddenimports=[],
+    binaries=ctk_binaries,
+    datas=ctk_datas,
+    hiddenimports=ctk_hiddenimports + [
+        'pymupdf',
+        'fitz',
+        'playwright',
+        'playwright.sync_api',
+        'tkinter',
+        'tkinter.filedialog',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

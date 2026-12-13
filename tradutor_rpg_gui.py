@@ -1,14 +1,20 @@
 # cSpell:disable
+import configparser
 import os
-import sys
+import random
+import re
 import shutil
 import subprocess
-import time
-import random
+import sys
 import threading
-import configparser
+import time
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
 
 # Garante que o .exe encontre os navegadores instalados no Windows em vez de procurar na pasta temporária _MEI
 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path.home() / "AppData" / "Local" / "ms-playwright")
@@ -29,11 +35,24 @@ else:
 
 ARQUIVO_INI = DIRETORIO_BASE / "tradutor_rpg_gui.ini"
 
-PROMPT_PADRAO = (
+PROMPT_IMAGEM_PADRAO = (
     "Gere uma nova imagem editando esta página anexada: traduza todos os textos em inglês "
     "para o português do Brasil, mantendo exatamente o mesmo layout, arte de fundo, texturas, "
     "fontes, cores, silhuetas e números de página. Não responda com texto, apenas gere a imagem traduzida."
 )
+
+PROMPT_TEXTO_PADRAO = (
+    "Extraia todo o texto desta página anexada na língua original e traduza-o fielmente para o português do Brasil, "
+    "preservando a estrutura de títulos, tabelas e parágrafos. Não gere imagens. "
+    "Responda EXATAMENTE no formato abaixo usando os delimitadores:\n\n"
+    "=== ORIGINAL ===\n"
+    "[cole aqui o texto extraído na língua original]\n"
+    "=== FIM_ORIGINAL ===\n\n"
+    "=== TRADUCAO ===\n"
+    "[cole aqui o texto traduzido para o português do Brasil]\n"
+    "=== FIM_TRADUCAO ==="
+)
+
 
 class JanelaLivrosTraduzidos(ctk.CTkToplevel):
     """Janela secundária que lista as obras já concluídas, contagem de páginas e botão para abrir no Explorer."""
@@ -98,6 +117,8 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
 
         for pasta in pastas_obras:
             qtd_imagens = sum(1 for f in pasta.iterdir() if f.is_file() and f.suffix.lower() in extensoes_img)
+            tem_txts = any(f.suffix.lower() == ".txt" for f in pasta.iterdir() if f.is_file())
+            subtitulo = f"{qtd_imagens} página(s) / imagem(ns) traduzida(s)" + (" + arquivos .txt" if tem_txts else "")
 
             card = ctk.CTkFrame(scroll_frame)
             card.pack(fill="x", padx=5, pady=5)
@@ -114,7 +135,7 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
 
             ctk.CTkLabel(
                 info_frame,
-                text=f"{qtd_imagens} página(s) / imagem(ns) traduzida(s)",
+                text=subtitulo,
                 text_color="#90caf9",
                 font=ctk.CTkFont(size=11),
                 anchor="w",
@@ -131,20 +152,23 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
 
 
 class TradutorRPGGui(ctk.CTk):
-    def __init__(self):
+    def __init__(self, diretorio_base: Path | None = None):
         super().__init__()
 
+        self.diretorio_base = diretorio_base or DIRETORIO_BASE
+        self.arquivo_ini = self.diretorio_base / "tradutor_rpg_gui.ini"
+
         self.title("Tradutor Visual de RPG - Gemini Automator")
-        self.geometry("780x645")
+        self.geometry("780x730")
         self.resizable(False, False)
 
         self.config_ini = self._carregar_ou_criar_ini()
 
-        self.pasta_pdf = (DIRETORIO_BASE / self.config_ini["PASTAS"]["pasta_pdf"]).resolve()
-        self.pasta_pdf_concluidos = (DIRETORIO_BASE / self.config_ini["PASTAS"]["pasta_pdf_concluidos"]).resolve()
-        self.pasta_entrada = (DIRETORIO_BASE / self.config_ini["PASTAS"]["pasta_original"]).resolve()
-        self.pasta_saida = (DIRETORIO_BASE / self.config_ini["PASTAS"]["pasta_traduzida"]).resolve()
-        self.perfil_chrome = (DIRETORIO_BASE / "perfil_chrome_gemini").resolve()
+        self.pasta_pdf = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf"]).resolve()
+        self.pasta_pdf_concluidos = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf_concluidos"]).resolve()
+        self.pasta_entrada = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_original"]).resolve()
+        self.pasta_saida = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_traduzida"]).resolve()
+        self.perfil_chrome = (self.diretorio_base / "perfil_chrome_gemini").resolve()
 
         for pasta in (self.pasta_pdf, self.pasta_pdf_concluidos, self.pasta_entrada, self.pasta_saida, self.perfil_chrome):
             pasta.mkdir(parents=True, exist_ok=True)
@@ -152,16 +176,43 @@ class TradutorRPGGui(ctk.CTk):
         self.rodando = False
         self.evento_login = threading.Event()
         self.pdfs_disponiveis: list[Path] = []
+        self.total_paginas_pdf_atual = 0
         self.falhas_consecutivas = 0
         self.max_falhas_consecutivas = 2
+
+        # Estado em memória dos dois prompts (imagem vs. texto)
+        self.prompt_imagem_atual = self.config_ini["CONFIG"]["prompt_imagem"]
+        self.prompt_texto_atual = self.config_ini["CONFIG"]["prompt_texto"]
+        self.modo_atual = self.config_ini["CONFIG"].get("modo_operacao", "imagem").strip().lower()
+        if self.modo_atual not in ("imagem", "texto"):
+            self.modo_atual = "imagem"
 
         self._construir_interface()
         self._verificar_pdf_na_pasta()
 
+    def _tocar_alerta_sonoro(self, tipo: str = "sucesso"):
+        """Emite aviso sonoro nativo do Windows ('login', 'sucesso' ou 'alerta')."""
+        if not winsound:
+            self.after(0, self.bell)
+            return
+
+        try:
+            if tipo == "login":
+                winsound.Beep(660, 150)
+                winsound.Beep(880, 220)
+            elif tipo == "sucesso":
+                winsound.Beep(880, 180)
+                winsound.Beep(1175, 300)
+            else:
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                winsound.Beep(440, 450)
+        except Exception:
+            self.after(0, self.bell)
+
     def _carregar_ou_criar_ini(self) -> configparser.ConfigParser:
         config = configparser.ConfigParser()
-        if ARQUIVO_INI.exists():
-            config.read(ARQUIVO_INI, encoding="utf-8")
+        if self.arquivo_ini.exists():
+            config.read(self.arquivo_ini, encoding="utf-8")
 
         alterado = self._aplicar_defaults_ini(config, "PASTAS", {
             "pasta_pdf": "./livro_pdf",
@@ -169,14 +220,22 @@ class TradutorRPGGui(ctk.CTk):
             "pasta_original": "./obra_original",
             "pasta_traduzida": "./obra_traduzida",
         })
+
+        # Migra chave antiga 'prompt' para 'prompt_imagem' caso exista no .ini anterior
+        prompt_legado = config["CONFIG"].get("prompt", PROMPT_IMAGEM_PADRAO) if "CONFIG" in config else PROMPT_IMAGEM_PADRAO
+
         alterado |= self._aplicar_defaults_ini(config, "CONFIG", {
             "tamanho_lote": "12",
             "minutos_pausa": "10",
-            "prompt": PROMPT_PADRAO,
+            "timeout_segundos": "240",
+            "paginas": "todas",
+            "modo_operacao": "imagem",
+            "prompt_imagem": prompt_legado,
+            "prompt_texto": PROMPT_TEXTO_PADRAO,
         })
 
-        if alterado or not ARQUIVO_INI.exists():
-            with open(ARQUIVO_INI, "w", encoding="utf-8") as f:
+        if alterado or not self.arquivo_ini.exists():
+            with open(self.arquivo_ini, "w", encoding="utf-8") as f:
                 config.write(f)
 
         return config
@@ -192,35 +251,86 @@ class TradutorRPGGui(ctk.CTk):
                 alterado = True
         return alterado
 
+    def _sincronizar_prompt_em_memoria(self):
+        """Salva na memória o conteúdo atual da caixa de texto antes de alternar ou gravar o .ini."""
+        texto_caixa = self.txt_prompt.get("1.0", "end").strip()
+        if self.modo_atual == "texto":
+            self.prompt_texto_atual = texto_caixa
+        else:
+            self.prompt_imagem_atual = texto_caixa
+
     def _salvar_ini(self):
-        self.config_ini["CONFIG"]["tamanho_lote"] = self.entry_lote.get().strip()
-        self.config_ini["CONFIG"]["minutos_pausa"] = self.entry_pausa.get().strip()
-        self.config_ini["CONFIG"]["prompt"] = self.txt_prompt.get("1.0", "end").strip()
-        with open(ARQUIVO_INI, "w", encoding="utf-8") as f:
+        self._sincronizar_prompt_em_memoria()
+        self.config_ini["CONFIG"]["tamanho_lote"] = self.entry_lote.get().strip() or "12"
+        self.config_ini["CONFIG"]["minutos_pausa"] = self.entry_pausa.get().strip() or "10"
+        self.config_ini["CONFIG"]["timeout_segundos"] = self.entry_timeout.get().strip() or "240"
+        self.config_ini["CONFIG"]["paginas"] = self.entry_paginas.get().strip() or "todas"
+        self.config_ini["CONFIG"]["modo_operacao"] = self.modo_atual
+        self.config_ini["CONFIG"]["prompt_imagem"] = self.prompt_imagem_atual
+        self.config_ini["CONFIG"]["prompt_texto"] = self.prompt_texto_atual
+        with open(self.arquivo_ini, "w", encoding="utf-8") as f:
             self.config_ini.write(f)
+
+    def _ao_alternar_modo_switch(self):
+        """Alterna entre Modo Imagem (PNG) e Modo Texto (.txt Original + PT-BR) trocando o prompt exibido."""
+        self._sincronizar_prompt_em_memoria()
+
+        if self.var_switch_texto.get() == 1:
+            self.modo_atual = "texto"
+            self.lbl_modo_ativo.configure(
+                text="📝 Modo Ativo: Extrair Texto (.txt Original + PT-BR)",
+                text_color="#80cbc4",
+            )
+            self.lbl_titulo_prompt.configure(text="Prompt de Extração e Tradução em Texto (.txt):")
+            prompt_exibir = self.prompt_texto_atual
+        else:
+            self.modo_atual = "imagem"
+            self.lbl_modo_ativo.configure(
+                text="🖼️ Modo Ativo: Gerar Páginas Traduzidas (Imagem PNG)",
+                text_color="#90caf9",
+            )
+            self.lbl_titulo_prompt.configure(text="Prompt de Tradução Visual (Imagem):")
+            prompt_exibir = self.prompt_imagem_atual
+
+        self.txt_prompt.delete("1.0", "end")
+        self.txt_prompt.insert("1.0", prompt_exibir)
+        self._salvar_ini()
 
     def _construir_interface(self):
         frame_arquivos = ctk.CTkFrame(self)
-        frame_arquivos.pack(fill="x", padx=20, pady=(15, 10))
+        frame_arquivos.pack(fill="x", padx=20, pady=(15, 8))
 
         ctk.CTkLabel(
             frame_arquivos, text="Arquivo PDF (./livro_pdf):", width=165, anchor="w",
             font=ctk.CTkFont(weight="bold")
-        ).grid(row=0, column=0, padx=10, pady=(10, 6))
+        ).grid(row=0, column=0, padx=10, pady=(10, 4))
 
         self.var_nome_pdf = ctk.StringVar(value="Nenhum PDF encontrado")
         self.entry_pdf = ctk.CTkEntry(
             frame_arquivos, textvariable=self.var_nome_pdf, width=410, state="readonly"
         )
         self.dropdown_pdf = ctk.CTkOptionMenu(
-            frame_arquivos, variable=self.var_nome_pdf, values=["Nenhum PDF"], width=410
+            frame_arquivos,
+            variable=self.var_nome_pdf,
+            values=["Nenhum PDF"],
+            width=410,
+            command=self._ao_selecionar_pdf_dropdown,
         )
-        self.entry_pdf.grid(row=0, column=1, padx=5, pady=(10, 6))
+        self.entry_pdf.grid(row=0, column=1, padx=5, pady=(10, 4))
 
         self.btn_escolher_pdf = ctk.CTkButton(
             frame_arquivos, text="Selecionar PDF...", width=125, command=self._escolher_e_copiar_pdf
         )
-        self.btn_escolher_pdf.grid(row=0, column=2, padx=10, pady=(10, 6))
+        self.btn_escolher_pdf.grid(row=0, column=2, padx=10, pady=(10, 4))
+
+        self.lbl_info_paginas_pdf = ctk.CTkLabel(
+            frame_arquivos,
+            text="Total de páginas do PDF: 0",
+            text_color="#90caf9",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_info_paginas_pdf.grid(row=1, column=0, columnspan=3, padx=10, pady=(0, 2), sticky="w")
 
         info_pastas = (
             f"Originais: {self.config_ini['PASTAS']['pasta_original']}  |  "
@@ -230,49 +340,119 @@ class TradutorRPGGui(ctk.CTk):
         ctk.CTkLabel(
             frame_arquivos, text=info_pastas, text_color="#a0a0a0",
             font=ctk.CTkFont(size=11), anchor="w"
-        ).grid(row=1, column=0, columnspan=3, padx=10, pady=(0, 8), sticky="w")
+        ).grid(row=2, column=0, columnspan=3, padx=10, pady=(0, 8), sticky="w")
 
         frame_config = ctk.CTkFrame(self)
         frame_config.pack(fill="x", padx=20, pady=5)
 
-        ctk.CTkLabel(frame_config, text="Páginas por lote:").grid(row=0, column=0, padx=10, pady=10, sticky="w")
-        self.entry_lote = ctk.CTkEntry(frame_config, width=60)
+        ctk.CTkLabel(frame_config, text="Páginas por lote:").grid(row=0, column=0, padx=(10, 5), pady=(10, 5), sticky="w")
+        self.entry_lote = ctk.CTkEntry(frame_config, width=55)
         self.entry_lote.insert(0, self.config_ini["CONFIG"]["tamanho_lote"])
-        self.entry_lote.grid(row=0, column=1, padx=5, pady=10, sticky="w")
+        self.entry_lote.grid(row=0, column=1, padx=5, pady=(10, 5), sticky="w")
 
-        ctk.CTkLabel(frame_config, text="Pausa entre lotes (min):").grid(row=0, column=2, padx=(20, 10), pady=10, sticky="w")
-        self.entry_pausa = ctk.CTkEntry(frame_config, width=60)
+        ctk.CTkLabel(frame_config, text="Pausa entre lotes (min):").grid(row=0, column=2, padx=(18, 5), pady=(10, 5), sticky="w")
+        self.entry_pausa = ctk.CTkEntry(frame_config, width=55)
         self.entry_pausa.insert(0, self.config_ini["CONFIG"]["minutos_pausa"])
-        self.entry_pausa.grid(row=0, column=3, padx=5, pady=10, sticky="w")
+        self.entry_pausa.grid(row=0, column=3, padx=5, pady=(10, 5), sticky="w")
 
-        ctk.CTkLabel(frame_config, text="Prompt de Tradução:").grid(row=1, column=0, columnspan=4, padx=10, pady=(5, 0), sticky="w")
-        self.txt_prompt = ctk.CTkTextbox(frame_config, height=85, width=715)
-        self.txt_prompt.insert("1.0", self.config_ini["CONFIG"]["prompt"])
-        self.txt_prompt.grid(row=2, column=0, columnspan=4, padx=10, pady=(5, 10))
+        ctk.CTkLabel(frame_config, text="Timeout geração (s):").grid(row=0, column=4, padx=(18, 5), pady=(10, 5), sticky="w")
+        self.entry_timeout = ctk.CTkEntry(frame_config, width=65)
+        self.entry_timeout.insert(0, self.config_ini["CONFIG"]["timeout_segundos"])
+        self.entry_timeout.grid(row=0, column=5, padx=(5, 10), pady=(10, 5), sticky="w")
+
+        ctk.CTkLabel(
+            frame_config, text="Páginas (todas, ex: 5 ou 5-23):", font=ctk.CTkFont(weight="bold")
+        ).grid(row=1, column=0, columnspan=2, padx=(10, 5), pady=(5, 5), sticky="w")
+
+        self.entry_paginas = ctk.CTkEntry(frame_config, width=220)
+        self.entry_paginas.insert(0, self.config_ini["CONFIG"]["paginas"])
+        self.entry_paginas.grid(row=1, column=2, columnspan=2, padx=5, pady=(5, 5), sticky="w")
+
+        ctk.CTkButton(
+            frame_config,
+            text="Todas",
+            width=70,
+            fg_color="#455a64",
+            hover_color="#263238",
+            command=self._definir_todas_paginas,
+        ).grid(row=1, column=4, padx=5, pady=(5, 5), sticky="w")
+
+        # Barra do Switch de Modo (Imagem vs. Texto .txt)
+        frame_modo = ctk.CTkFrame(frame_config, fg_color="#23272d")
+        frame_modo.grid(row=2, column=0, columnspan=6, padx=10, pady=(6, 4), sticky="ew")
+
+        self.var_switch_texto = ctk.IntVar(value=1 if self.modo_atual == "texto" else 0)
+        self.switch_modo = ctk.CTkSwitch(
+            frame_modo,
+            text="Modo Texto (.txt)",
+            variable=self.var_switch_texto,
+            onvalue=1,
+            offvalue=0,
+            progress_color="#00897b",
+            font=ctk.CTkFont(weight="bold"),
+            command=self._ao_alternar_modo_switch,
+        )
+        self.switch_modo.pack(side="left", padx=(12, 15), pady=7)
+
+        texto_modo_inicial = (
+            "📝 Modo Ativo: Extrair Texto (.txt Original + PT-BR)"
+            if self.modo_atual == "texto"
+            else "🖼️ Modo Ativo: Gerar Páginas Traduzidas (Imagem PNG)"
+        )
+        cor_modo_inicial = "#80cbc4" if self.modo_atual == "texto" else "#90caf9"
+
+        self.lbl_modo_ativo = ctk.CTkLabel(
+            frame_modo,
+            text=texto_modo_inicial,
+            text_color=cor_modo_inicial,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.lbl_modo_ativo.pack(side="left", padx=5, pady=7)
+
+        titulo_prompt_inicial = (
+            "Prompt de Extração e Tradução em Texto (.txt):"
+            if self.modo_atual == "texto"
+            else "Prompt de Tradução Visual (Imagem):"
+        )
+        self.lbl_titulo_prompt = ctk.CTkLabel(frame_config, text=titulo_prompt_inicial)
+        self.lbl_titulo_prompt.grid(row=3, column=0, columnspan=6, padx=10, pady=(4, 0), sticky="w")
+
+        self.txt_prompt = ctk.CTkTextbox(frame_config, height=95, width=715)
+        self.txt_prompt.insert(
+            "1.0",
+            self.prompt_texto_atual if self.modo_atual == "texto" else self.prompt_imagem_atual,
+        )
+        self.txt_prompt.grid(row=4, column=0, columnspan=6, padx=10, pady=(5, 10))
 
         frame_botoes = ctk.CTkFrame(self, fg_color="transparent")
-        frame_botoes.pack(fill="x", padx=20, pady=10)
+        frame_botoes.pack(fill="x", padx=20, pady=8)
 
         self.btn_iniciar = ctk.CTkButton(
-            frame_botoes, text="▶ Iniciar Tradução", fg_color="#2e7d32", hover_color="#1b5e20",
+            frame_botoes, text="▶ Iniciar Tradução", width=135, fg_color="#2e7d32", hover_color="#1b5e20",
             font=ctk.CTkFont(weight="bold"), state="disabled", command=self.iniciar_thread
         )
-        self.btn_iniciar.pack(side="left", padx=(0, 8))
+        self.btn_iniciar.pack(side="left", padx=(0, 6))
 
         self.btn_confirmar_login = ctk.CTkButton(
-            frame_botoes, text="✔ Já fiz Login (Continuar)", fg_color="#1565c0", hover_color="#0d47a1",
+            frame_botoes, text="✔ Já fiz Login", width=120, fg_color="#1565c0", hover_color="#0d47a1",
             state="disabled", command=self.confirmar_login
         )
-        self.btn_confirmar_login.pack(side="left", padx=8)
+        self.btn_confirmar_login.pack(side="left", padx=6)
 
         self.btn_livros_prontos = ctk.CTkButton(
-            frame_botoes, text="📚 Livros Traduzidos", fg_color="#455a64", hover_color="#263238",
+            frame_botoes, text="📚 Livros Traduzidos", width=140, fg_color="#455a64", hover_color="#263238",
             command=self._abrir_janela_traduzidos
         )
-        self.btn_livros_prontos.pack(side="left", padx=8)
+        self.btn_livros_prontos.pack(side="left", padx=6)
+
+        self.btn_gerar_pdf_a4 = ctk.CTkButton(
+            frame_botoes, text="📄 Gerar PDF A4", width=130, fg_color="#6a1b9a", hover_color="#4a148c",
+            command=self._selecionar_pasta_e_gerar_pdf_a4
+        )
+        self.btn_gerar_pdf_a4.pack(side="left", padx=6)
 
         self.btn_parar = ctk.CTkButton(
-            frame_botoes, text="⏹ Parar", fg_color="#c62828", hover_color="#8e0000",
+            frame_botoes, text="⏹ Parar", width=95, fg_color="#c62828", hover_color="#8e0000",
             state="disabled", command=self.parar_execucao
         )
         self.btn_parar.pack(side="right")
@@ -282,11 +462,158 @@ class TradutorRPGGui(ctk.CTk):
 
         self.barra_progresso = ctk.CTkProgressBar(self)
         self.barra_progresso.set(0)
-        self.barra_progresso.pack(fill="x", padx=20, pady=(2, 10))
+        self.barra_progresso.pack(fill="x", padx=20, pady=(2, 8))
 
-        self.console = ctk.CTkTextbox(self, height=230, font=ctk.CTkFont(family="Consolas", size=12))
+        self.console = ctk.CTkTextbox(self, height=200, font=ctk.CTkFont(family="Consolas", size=12))
         self.console.pack(fill="both", expand=True, padx=20, pady=(0, 15))
         self.console.configure(state="disabled")
+
+    def _chave_ordenacao_natural(self, caminho: Path):
+        """Ordena nomes com números de forma natural (ex.: pagina-2 antes de pagina-10)."""
+        return [int(parte) if parte.isdigit() else parte.lower() for parte in re.split(r"(\d+)", caminho.name)]
+
+    def _selecionar_pasta_e_gerar_pdf_a4(self):
+        """Abre modal para escolher a pasta com imagens e inicia a montagem do PDF A4 em thread separada."""
+        pasta_escolhida = filedialog.askdirectory(
+            title="Selecione a pasta contendo as imagens para gerar o PDF A4",
+            initialdir=str(self.pasta_saida),
+        )
+        if not pasta_escolhida:
+            return
+
+        pasta_alvo = Path(pasta_escolhida)
+        extensoes_validas = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        imagens = sorted(
+            [arq for arq in pasta_alvo.iterdir() if arq.is_file() and arq.suffix.lower() in extensoes_validas],
+            key=self._chave_ordenacao_natural,
+        )
+
+        if not imagens:
+            messagebox.showwarning(
+                "Nenhuma imagem encontrada",
+                f"A pasta '{pasta_alvo.name}' não possui arquivos de imagem (.png, .jpg, .webp).",
+            )
+            self.log(f"[AVISO] Nenhuma imagem encontrada em '{pasta_alvo}'.")
+            return
+
+        nome_limpo = re.sub(r"\s*\(traduzido\)\s*$", "", pasta_alvo.name, flags=re.IGNORECASE).strip() or pasta_alvo.name
+        destino_pdf = pasta_alvo / f"{nome_limpo}_A4.pdf"
+
+        self.btn_gerar_pdf_a4.configure(state="disabled")
+        threading.Thread(
+            target=self._executar_geracao_pdf_a4,
+            args=(imagens, destino_pdf),
+            daemon=True,
+        ).start()
+
+    def _executar_geracao_pdf_a4(self, imagens: list[Path], destino_pdf: Path):
+        """Redimensiona cada imagem para o tamanho exato A4 (200 DPI: 1654x2339 px) antes de montar o PDF."""
+        sucesso = False
+        try:
+            total = len(imagens)
+            self.log(f"\n[PDF A4] Ajustando {total} imagem(ns) para A4 e gerando '{destino_pdf.name}'...")
+            self.atualizar_status(f"Gerando PDF A4: 0/{total}...", 0)
+
+            largura_a4, altura_a4 = fitz.paper_size("a4")  # 595 x 842 pontos
+            retangulo_a4 = fitz.Rect(0, 0, largura_a4, altura_a4)
+            largura_px, altura_px = 1654, 2339  # A4 exato em 200 DPI
+            doc_saida = fitz.open()
+
+            for idx, img_path in enumerate(imagens, start=1):
+                pix_origem = fitz.Pixmap(str(img_path))
+                if pix_origem.alpha:
+                    pix_origem = fitz.Pixmap(fitz.csRGB, pix_origem)
+
+                pix_a4 = fitz.Pixmap(pix_origem, largura_px, altura_px)
+                pagina = doc_saida.new_page(width=largura_a4, height=altura_a4)
+                pagina.insert_image(retangulo_a4, pixmap=pix_a4)
+
+                pix_a4 = None
+                pix_origem = None
+                self.atualizar_status(f"Montando PDF A4: página {idx}/{total}...", idx / total)
+
+            doc_saida.save(str(destino_pdf), garbage=4, deflate=True)
+            doc_saida.close()
+
+            sucesso = True
+            self.log(f"[PDF A4] Concluído! Arquivo salvo em:\n  -> {destino_pdf}")
+            self.atualizar_status(f"PDF A4 gerado com sucesso ({total} páginas)!", 1.0)
+            self.after(
+                0,
+                lambda: messagebox.showinfo(
+                    "PDF A4 Gerado",
+                    f"PDF criado com sucesso ({total} páginas A4 sem bordas):\n\n{destino_pdf}",
+                ),
+            )
+        except Exception as e:
+            self.log(f"[ERRO PDF A4] Falha ao gerar o PDF: {e}")
+            self.atualizar_status("Erro ao gerar PDF A4.")
+            self.after(0, lambda err=e: messagebox.showerror("Erro ao gerar PDF A4", str(err)))
+        finally:
+            self._tocar_alerta_sonoro(tipo="sucesso" if sucesso else "alerta")
+            self.after(0, lambda: self.btn_gerar_pdf_a4.configure(state="normal"))
+
+    def _definir_todas_paginas(self):
+        self.entry_paginas.delete(0, "end")
+        self.entry_paginas.insert(0, "todas")
+
+    def _atualizar_contagem_paginas_pdf(self, nome_pdf: str):
+        pdf_path = self.pasta_pdf / nome_pdf
+        if not pdf_path.exists():
+            self.total_paginas_pdf_atual = 0
+            self.lbl_info_paginas_pdf.configure(text="Total de páginas do PDF: 0")
+            return
+
+        try:
+            with fitz.open(pdf_path) as doc:
+                self.total_paginas_pdf_atual = len(doc)
+            self.lbl_info_paginas_pdf.configure(
+                text=f"Total de páginas do PDF: {self.total_paginas_pdf_atual} (páginas 1 a {self.total_paginas_pdf_atual})"
+            )
+        except Exception as e:
+            self.total_paginas_pdf_atual = 0
+            self.lbl_info_paginas_pdf.configure(text=f"Erro ao ler páginas do PDF: {e}")
+
+    def _ao_selecionar_pdf_dropdown(self, nome_selecionado: str):
+        self._atualizar_contagem_paginas_pdf(nome_selecionado)
+
+    def _interpretar_selecao_paginas(self, texto_selecao: str, total_paginas: int) -> list[int]:
+        """Converte 'todas', '5' ou '5-23' (inclusive combinações como '1, 5-23') em índices 1-based ordenados."""
+        limpo = texto_selecao.strip().lower()
+        if not limpo or limpo in ("todas", "all", "*"):
+            return list(range(1, total_paginas + 1))
+
+        selecionadas: set[int] = set()
+        for parte in limpo.split(","):
+            token = parte.strip()
+            if not token:
+                continue
+            self._adicionar_token_pagina(token, total_paginas, selecionadas)
+
+        if not selecionadas:
+            raise ValueError("Nenhuma página válida informada no filtro.")
+
+        return sorted(selecionadas)
+
+    def _adicionar_token_pagina(self, token: str, total_paginas: int, destino: set[int]):
+        if "-" in token:
+            partes = token.split("-", maxsplit=1)
+            if len(partes) != 2 or not partes[0].strip().isdigit() or not partes[1].strip().isdigit():
+                raise ValueError(f"Intervalo inválido: '{token}'. Use o formato ex: 5-23.")
+            inicio = int(partes[0].strip())
+            fim = int(partes[1].strip())
+            if inicio < 1 or fim > total_paginas or inicio > fim:
+                raise ValueError(f"Intervalo '{token}' fora dos limites do PDF (1 a {total_paginas}).")
+            destino.update(range(inicio, fim + 1))
+            return
+
+        if not token.isdigit():
+            raise ValueError(f"Valor de página inválido: '{token}'. Use 'todas', um número (5) ou intervalo (5-23).")
+
+        num = int(token)
+        if num < 1 or num > total_paginas:
+            raise ValueError(f"Página {num} fora dos limites do PDF (1 a {total_paginas}).")
+        destino.add(num)
 
     def _abrir_janela_traduzidos(self):
         JanelaLivrosTraduzidos(self, self.pasta_saida)
@@ -297,26 +624,29 @@ class TradutorRPGGui(ctk.CTk):
 
         if qtd == 0:
             self.dropdown_pdf.grid_remove()
-            self.entry_pdf.grid(row=0, column=1, padx=5, pady=(10, 6))
+            self.entry_pdf.grid(row=0, column=1, padx=5, pady=(10, 4))
             self.var_nome_pdf.set("Nenhum PDF encontrado na pasta")
             self.btn_iniciar.configure(state="disabled")
             self.lbl_status.configure(text="Selecione um arquivo PDF para habilitar o início.")
+            self._atualizar_contagem_paginas_pdf("")
             self.log(f"Pasta '{self.pasta_pdf.name}' está vazia. Clique em 'Selecionar PDF...' para importar um arquivo.")
         elif qtd == 1:
             self.dropdown_pdf.grid_remove()
-            self.entry_pdf.grid(row=0, column=1, padx=5, pady=(10, 6))
+            self.entry_pdf.grid(row=0, column=1, padx=5, pady=(10, 4))
             nome_unico = self.pdfs_disponiveis[0].name
             self.var_nome_pdf.set(nome_unico)
+            self._atualizar_contagem_paginas_pdf(nome_unico)
             self.btn_iniciar.configure(state="normal")
-            self.lbl_status.configure(text="Pronto para iniciar (1 PDF encontrado).")
-            self.log(f"PDF detectado em '{self.pasta_pdf.name}': {nome_unico}")
+            self.lbl_status.configure(text=f"Pronto para iniciar ({self.total_paginas_pdf_atual} páginas detectadas).")
+            self.log(f"PDF detectado em '{self.pasta_pdf.name}': {nome_unico} ({self.total_paginas_pdf_atual} páginas)")
         else:
             self.entry_pdf.grid_remove()
             nomes = [p.name for p in self.pdfs_disponiveis]
             self.dropdown_pdf.configure(values=nomes)
             if self.var_nome_pdf.get() not in nomes:
                 self.var_nome_pdf.set(nomes[0])
-            self.dropdown_pdf.grid(row=0, column=1, padx=5, pady=(10, 6))
+            self.dropdown_pdf.grid(row=0, column=1, padx=5, pady=(10, 4))
+            self._atualizar_contagem_paginas_pdf(self.var_nome_pdf.get())
             self.btn_iniciar.configure(state="normal")
             self.lbl_status.configure(text=f"{qtd} PDFs encontrados. Escolha 1 no menu acima para iniciar.")
             self.log(f"{qtd} PDFs encontrados em '{self.pasta_pdf.name}'. Selecione qual deseja processar no dropdown.")
@@ -338,6 +668,7 @@ class TradutorRPGGui(ctk.CTk):
                 self.log(f"Arquivo '{origem.name}' copiado para '{self.pasta_pdf.name}'.")
             self._verificar_pdf_na_pasta()
             self.var_nome_pdf.set(origem.name)
+            self._atualizar_contagem_paginas_pdf(origem.name)
         except Exception as e:
             self.log(f"[ERRO] Não foi possível copiar o PDF: {e}")
 
@@ -377,15 +708,33 @@ class TradutorRPGGui(ctk.CTk):
             self._verificar_pdf_na_pasta()
             return
 
+        self._atualizar_contagem_paginas_pdf(nome_selecionado)
+        try:
+            paginas_alvo = self._interpretar_selecao_paginas(
+                self.entry_paginas.get(), self.total_paginas_pdf_atual
+            )
+        except ValueError as e:
+            self.log(f"[ERRO DE SELEÇÃO] {e}")
+            self.atualizar_status(f"Erro: {e}")
+            return
+
         self._salvar_ini()
+        modo_execucao = self.modo_atual
+        prompt_execucao = self.prompt_texto_atual if modo_execucao == "texto" else self.prompt_imagem_atual
+
         self.rodando = True
         self.evento_login.clear()
         self.btn_iniciar.configure(state="disabled")
         self.btn_escolher_pdf.configure(state="disabled")
         self.dropdown_pdf.configure(state="disabled")
+        self.switch_modo.configure(state="disabled")
         self.btn_parar.configure(state="normal")
 
-        thread = threading.Thread(target=self.executar_fluxo, args=(pdf_alvo,), daemon=True)
+        thread = threading.Thread(
+            target=self.executar_fluxo,
+            args=(pdf_alvo, paginas_alvo, modo_execucao, prompt_execucao),
+            daemon=True,
+        )
         thread.start()
 
     def _finalizar_ui(self):
@@ -393,6 +742,7 @@ class TradutorRPGGui(ctk.CTk):
             self.rodando = False
             self.btn_escolher_pdf.configure(state="normal")
             self.dropdown_pdf.configure(state="normal")
+            self.switch_modo.configure(state="normal")
             self.btn_confirmar_login.configure(state="disabled")
             self.btn_parar.configure(state="disabled")
             self._verificar_pdf_na_pasta()
@@ -423,8 +773,26 @@ class TradutorRPGGui(ctk.CTk):
         self.log(f"  -> {novas} novas páginas extraídas (Total do livro: {total}).")
         return paginas_do_livro
 
+    def _pagina_ja_processada(
+        self, pdf_path: Path, arquivo: Path, pasta_arquivada: Path, modo: str = "imagem"
+    ) -> bool:
+        """Verifica se a página já foi concluída no modo atual ('imagem' -> _pt.png; 'texto' -> -ptbr.txt)."""
+        if modo == "texto":
+            marcador = f"PÁGINA: {arquivo.name}"
+            for caminho_txt in (
+                self.pasta_saida / f"{pdf_path.stem}-ptbr.txt",
+                pasta_arquivada / f"{pdf_path.stem}-ptbr.txt",
+            ):
+                if caminho_txt.exists() and marcador in caminho_txt.read_text(encoding="utf-8"):
+                    return True
+            return False
+
+        if (self.pasta_saida / f"{arquivo.stem}_pt.png").exists():
+            return True
+        return bool((pasta_arquivada / f"{arquivo.stem}_pt.png").exists())
+
     def _arquivar_obra_concluida(self, pdf_path: Path, paginas_originais: list[Path]):
-        """Move todas as imagens traduzidas para '<Nome do Livro> (traduzido)' e o PDF para 'livros_traduzidos_pdf'."""
+        """Move imagens traduzidas e arquivos .txt para '<Nome do Livro> (traduzido)' e o PDF para 'livros_traduzidos_pdf'."""
         nome_pasta_livro = f"{pdf_path.stem} (traduzido)"
         pasta_destino_imagens = self.pasta_saida / nome_pasta_livro
         pasta_destino_imagens.mkdir(parents=True, exist_ok=True)
@@ -437,7 +805,12 @@ class TradutorRPGGui(ctk.CTk):
                     shutil.move(str(img_traduzida), str(pasta_destino_imagens / img_traduzida.name))
                     movidas += 1
 
-        self.log(f"  -> {movidas} páginas traduzidas movidas para '{pasta_destino_imagens.name}'.")
+        for sufixo_txt in ["-org.txt", "-ptbr.txt"]:
+            arquivo_txt = self.pasta_saida / f"{pdf_path.stem}{sufixo_txt}"
+            if arquivo_txt.exists():
+                shutil.move(str(arquivo_txt), str(pasta_destino_imagens / arquivo_txt.name))
+
+        self.log(f"  -> {movidas} páginas e arquivos da obra movidos para '{pasta_destino_imagens.name}'.")
 
         self.pasta_pdf_concluidos.mkdir(parents=True, exist_ok=True)
         destino_pdf = self.pasta_pdf_concluidos / pdf_path.name
@@ -445,6 +818,34 @@ class TradutorRPGGui(ctk.CTk):
             destino_pdf.unlink()
         shutil.move(str(pdf_path), str(destino_pdf))
         self.log(f"  -> PDF '{pdf_path.name}' movido para '{self.pasta_pdf_concluidos.name}'.")
+
+    def _imagem_em_branco(self, caminho_img: Path, limiar_branco: float = 0.992) -> bool:
+        """Verifica rapidamente via PyMuPDF se a página é uma folha em branco (mais de 99,2% pixels claros)."""
+        try:
+            pix = fitz.Pixmap(str(caminho_img))
+            if pix.alpha:
+                pix = fitz.Pixmap(fitz.csRGB, pix)
+            mini = fitz.Pixmap(fitz.csGRAY, fitz.Pixmap(pix, 100, 140))
+            amostras = mini.samples
+            pixels_brancos = sum(1 for b in amostras if b >= 245)
+            proporcao = pixels_brancos / len(amostras)
+            mini = None
+            pix = None
+            return proporcao >= limiar_branco
+        except Exception:
+            return False
+
+    def _tratar_pagina_em_branco(self, pdf_path: Path, arquivo: Path, destino: Path, modo: str, motivo: str):
+        """Registra/preserva a folha em branco conforme o modo ativo ('imagem' ou 'texto') e avança."""
+        if modo == "texto":
+            cabecalho = f"\n{'=' * 50}\nPÁGINA: {arquivo.name}\n{'=' * 50}\n[PÁGINA EM BRANCO]\n"
+            for sufixo in ("-org.txt", "-ptbr.txt"):
+                with open(self.pasta_saida / f"{pdf_path.stem}{sufixo}", "a", encoding="utf-8") as f:
+                    f.write(cabecalho)
+            self.log(f"  -> [PÁGINA EM BRANCO] {motivo} Registrada nos arquivos .txt e avançando.")
+        else:
+            shutil.copy2(arquivo, destino)
+            self.log(f"  -> [PÁGINA EM BRANCO] {motivo} Mantida como '{destino.name}' e avançando.")
 
     def _verificar_limite_atingido(self, page) -> str | None:
         """Verifica se o Gemini exibiu mensagem de limite de geração de imagens na tela."""
@@ -471,15 +872,106 @@ class TradutorRPGGui(ctk.CTk):
             pass
         return None
 
+    def _salvar_textos_das_tags(self, texto_completo: str, pdf_path: Path, nome_pagina: str) -> bool:
+        """Extrai blocos entre delimitadores (com ou sem espaços extras) e salva em -org.txt e -ptbr.txt."""
+        match_org = re.search(r"=+\s*ORIGINAL\s*=+(.*?)=+\s*FIM_ORIGINAL\s*=+", texto_completo, re.DOTALL | re.IGNORECASE)
+        match_pt = re.search(r"=+\s*TRADUCAO\s*=+(.*?)=+\s*FIM_TRADUCAO\s*=+", texto_completo, re.DOTALL | re.IGNORECASE)
+
+        if not match_org and not match_pt:
+            return False
+
+        cabecalho = f"\n{'=' * 50}\nPÁGINA: {nome_pagina}\n{'=' * 50}\n"
+
+        if match_org:
+            arquivo_org = self.pasta_saida / f"{pdf_path.stem}-org.txt"
+            with open(arquivo_org, "a", encoding="utf-8") as f:
+                f.write(cabecalho + match_org.group(1).strip() + "\n")
+            self.log(f"  -> Texto original anexado em: {arquivo_org.name}")
+
+        if match_pt:
+            arquivo_pt = self.pasta_saida / f"{pdf_path.stem}-ptbr.txt"
+            with open(arquivo_pt, "a", encoding="utf-8") as f:
+                f.write(cabecalho + match_pt.group(1).strip() + "\n")
+            self.log(f"  -> Texto traduzido anexado em: {arquivo_pt.name}")
+
+        return True
+
+    def _baixar_via_botao_ui(self, page, imagem_gerada, destino: Path):
+        """Fallback: passa o mouse no card da imagem e clica no botão de download da interface."""
+        card_imagem = page.locator("generated-image, single-image").last
+        alvo_hover = card_imagem if card_imagem.count() > 0 else imagem_gerada
+
+        alvo_hover.scroll_into_view_if_needed()
+        alvo_hover.hover(force=True)
+        time.sleep(1.5)
+
+        btn_download = page.locator(
+            'button[data-test-id*="download"]:visible, '
+            'button[aria-label*="Download"]:visible, '
+            'button[aria-label*="Baixar"]:visible, '
+            'button[aria-label*="download"]:visible, '
+            'button:has(mat-icon[fonticon="download"]):visible'
+        ).last
+
+        btn_download.wait_for(state="visible", timeout=10000)
+        with page.expect_download(timeout=60000) as download_info:
+            btn_download.click(force=True)
+
+        download_info.value.save_as(str(destino))
+
+    def _baixar_imagem_visivel(self, page, imagem_gerada, destino: Path):
+        """Aguarda a imagem renderizar por completo e baixa diretamente via sessão autenticada (com fallback de UI)."""
+        for _ in range(15):
+            largura = imagem_gerada.evaluate("img => img.complete ? img.naturalWidth : 0")
+            if largura and largura > 100:
+                break
+            time.sleep(1)
+
+        src = imagem_gerada.get_attribute("src") or ""
+
+        if src.startswith("http"):
+            resposta = page.request.get(src, timeout=60000)
+            if resposta.ok:
+                destino.write_bytes(resposta.body())
+                return
+
+        self._baixar_via_botao_ui(page, imagem_gerada, destino)
+
     def _aguardar_login_usuario(self, page):
         page.goto("https://gemini.google.com/app", wait_until="domcontentloaded")
         self.log("\n" + "=" * 50)
         self.log("Verifique o navegador. Se necessário, faça login.")
-        self.log("Depois clique no botão azul 'Já fiz Login (Continuar)'.")
+        self.log("Depois clique no botão azul 'Já fiz Login'.")
         self.log("=" * 50 + "\n")
         self.atualizar_status("Aguardando confirmação de login na interface...")
         self.after(0, lambda: self.btn_confirmar_login.configure(state="normal"))
+        self._tocar_alerta_sonoro(tipo="login")
         self.evento_login.wait()
+
+    def _anexar_arquivo_direto(self, page, arquivo: Path):
+        """Abre o menu de upload (se necessário) e injeta o arquivo diretamente no input[type='file'] do Gemini."""
+        opcao_upload = page.locator('button[data-test-id="local-images-files-uploader-button"]').first
+        btn_mais = page.locator('button[aria-label="Envio e ferramentas"], button[aria-label*="Envio"]').first
+
+        for _ in range(3):
+            if opcao_upload.is_visible() or page.locator('input[type="file"]').count() > 0:
+                break
+            if btn_mais.count() > 0:
+                btn_mais.click()
+            time.sleep(1.0)
+
+        if page.locator('input[type="file"]').count() == 0 and opcao_upload.is_visible():
+            opcao_upload.evaluate("el => el.click()")
+            time.sleep(1.0)
+
+        input_arquivo = page.locator('input[type="file"]').last
+        if input_arquivo.count() > 0:
+            input_arquivo.set_input_files(str(arquivo.resolve()))
+            return
+
+        with page.expect_file_chooser(timeout=10000) as fc_info:
+            opcao_upload.click(force=True)
+        fc_info.value.set_files(str(arquivo.resolve()))
 
     def _anexar_e_enviar_prompt(self, page, arquivo: Path, prompt_traducao: str):
         page.goto("https://gemini.google.com/app", wait_until="domcontentloaded")
@@ -488,17 +980,7 @@ class TradutorRPGGui(ctk.CTk):
         caixa_texto = page.locator('div[role="textbox"]').first
         caixa_texto.wait_for(state="visible", timeout=15000)
 
-        btn_mais = caixa_texto.locator('xpath=ancestor::*[.//button][1]//button').first
-        btn_mais.click()
-        time.sleep(1.5)
-
-        with page.expect_file_chooser(timeout=10000) as fc_info:
-            opcao_upload = page.locator('[role="menuitem"], button').filter(has_text="Enviar").first
-            if opcao_upload.count() == 0:
-                opcao_upload = page.locator('[role="menuitem"], button').filter(has_text="Upload").first
-            opcao_upload.click()
-
-        fc_info.value.set_files(str(arquivo.resolve()))
+        self._anexar_arquivo_direto(page, arquivo)
         time.sleep(4)
 
         caixa_texto = page.locator('div[contenteditable="true"], rich-textarea div[role="textbox"]').first
@@ -506,35 +988,72 @@ class TradutorRPGGui(ctk.CTk):
         caixa_texto.fill(prompt_traducao)
         time.sleep(1)
         caixa_texto.press("Enter")
-        self.log("  -> Aguardando geração da imagem...")
+        self.log("  -> Aguardando resposta do Gemini...")
 
-    def _aguardar_e_baixar_imagem(self, page, destino: Path):
+    def _verificar_resposta_textual(
+        self, page, ultima_resposta, pdf_path: Path, arquivo: Path, destino: Path, modo: str
+    ) -> bool:
+        """Verifica limite, aviso de página em branco ou tags de texto finalizadas. Retorna True se concluiu."""
+        if ultima_resposta.count() == 0:
+            return False
+
+        texto = ultima_resposta.inner_text(timeout=2000)
+        aviso_limite = self._verificar_limite_atingido(page)
+        if aviso_limite:
+            raise RuntimeError(f"LIMITE_LLM_DETECTADO: '{aviso_limite}'")
+
+        if re.search(r"=+\s*FIM_(TRADUCAO|ORIGINAL)\s*=+", texto, re.IGNORECASE):
+            time.sleep(1.5)
+            texto_final = ultima_resposta.inner_text(timeout=2000)
+            self._salvar_textos_das_tags(texto_final, pdf_path, arquivo.name)
+            return True
+
+        termos_branco = [
+            "em branco",
+            "página vazia",
+            "imagem vazia",
+            "não há texto",
+            "nenhum texto",
+            "sem texto",
+            "totalmente branca",
+            "completely blank",
+            "blank page",
+            "empty page",
+            "no text",
+        ]
+        if any(termo in texto.lower() for termo in termos_branco):
+            time.sleep(2.0)
+            self._tratar_pagina_em_branco(
+                pdf_path, arquivo, destino, modo, "Gemini informou que a página está em branco."
+            )
+            return True
+
+        return False
+
+    def _aguardar_e_processar_resposta(
+        self, page, pdf_path: Path, arquivo: Path, destino: Path, timeout_segundos: int, modo: str
+    ):
+        """Aguarda a resposta do Gemini pelo tempo configurado e trata imagem, texto ou folha em branco."""
         imagem_gerada = page.locator('generated-image img, single-image img, img[src*="googleusercontent.com/gg/"]').last
-        gerou = False
+        ultima_resposta = page.locator("message-content, model-response").last
+        tentativas = max(1, timeout_segundos // 3)
 
-        for _ in range(30):
+        for _ in range(tentativas):
             if not self.rodando:
                 return
-            if imagem_gerada.is_visible():
-                gerou = True
-                break
-            aviso_limite = self._verificar_limite_atingido(page)
-            if aviso_limite:
-                raise RuntimeError(f"LIMITE_LLM_DETECTADO: '{aviso_limite}'")
+
+            if modo == "imagem" and imagem_gerada.is_visible():
+                self._baixar_imagem_visivel(page, imagem_gerada, destino)
+                if ultima_resposta.count() > 0:
+                    self._salvar_textos_das_tags(ultima_resposta.inner_text(timeout=3000), pdf_path, arquivo.name)
+                return
+
+            if self._verificar_resposta_textual(page, ultima_resposta, pdf_path, arquivo, destino, modo):
+                return
+
             time.sleep(3)
 
-        if not gerou:
-            raise TimeoutError("Timeout de 90s aguardando geração da imagem (possível limite do LLM).")
-
-        time.sleep(2)
-        imagem_gerada.hover()
-        time.sleep(1)
-
-        btn_download = page.locator('button[aria-label*="Download"], button[aria-label*="Baixar"]').last
-        with page.expect_download(timeout=30000) as download_info:
-            btn_download.click()
-
-        download_info.value.save_as(str(destino))
+        raise TimeoutError(f"Timeout de {timeout_segundos}s aguardando resposta ({modo}) do Gemini.")
 
     def _executar_pausa_cadencia(self, processadas: int, tamanho_lote: int, minutos_pausa: float, progresso: float):
         if processadas % tamanho_lote == 0:
@@ -552,7 +1071,6 @@ class TradutorRPGGui(ctk.CTk):
             time.sleep(pausa)
 
     def _tratar_erro_pagina(self, arquivo: Path, erro: Exception) -> bool:
-        """Registra a falha e retorna True se a execução deve ser interrompida."""
         erro_str = str(erro)
         self.falhas_consecutivas += 1
 
@@ -576,71 +1094,87 @@ class TradutorRPGGui(ctk.CTk):
         time.sleep(30)
         return False
 
-    def _processar_pagina(self, page, arquivo: Path, destino: Path, prompt: str) -> bool:
+    def _processar_pagina(
+        self, page, pdf_path: Path, arquivo: Path, destino: Path, prompt: str, timeout_segundos: int, modo: str
+    ) -> bool:
         try:
             self._anexar_e_enviar_prompt(page, arquivo, prompt)
-            self._aguardar_e_baixar_imagem(page, destino)
+            self._aguardar_e_processar_resposta(page, pdf_path, arquivo, destino, timeout_segundos, modo)
             self.falhas_consecutivas = 0
             return True
         except Exception as e:
             self._tratar_erro_pagina(arquivo, e)
             return False
 
-    def _verificar_e_arquivar_obra(self, pdf_path: Path, arquivos: list[Path], pasta_arquivada: Path):
-        todas_concluidas = all(
-            (self.pasta_saida / f"{img.stem}_pt.png").exists()
-            or (pasta_arquivada / f"{img.stem}_pt.png").exists()
-            for img in arquivos
-        )
-
-        if todas_concluidas and self.rodando:
-            self.log(f"\nObra '{pdf_path.stem}' 100% concluída! Organizando arquivos...")
-            self._arquivar_obra_concluida(pdf_path, arquivos)
-        elif not todas_concluidas:
-            self.log(f"\n[AVISO] Obra '{pdf_path.stem}' ainda possui páginas pendentes. Arquivos mantidos para retomada.")
-
-def _processar_lista_paginas(
-        self, page, pdf_path: Path, arquivos: list[Path], pasta_arquivada: Path,
-        tamanho_lote: int, minutos_pausa: float, prompt_traducao: str
+    def _processar_lista_paginas(
+        self, page, pdf_path: Path, arquivos_alvo: list[tuple[int, Path]], total_livro: int,
+        pasta_arquivada: Path, tamanho_lote: int, minutos_pausa: float, timeout_segundos: int,
+        prompt_traducao: str, modo: str
     ) -> int:
         processadas_sessao = 0
-        total_arquivos = len(arquivos)
+        total_selecionadas = len(arquivos_alvo)
 
-        for index, arquivo in enumerate(arquivos, start=1):
+        for pos, (num_pagina, arquivo) in enumerate(arquivos_alvo, start=1):
             if not self.rodando:
                 break
 
-            progresso = index / total_arquivos
+            progresso = pos / total_selecionadas
             destino = self.pasta_saida / f"{arquivo.stem}_pt.png"
 
-            if destino.exists() or (pasta_arquivada / f"{arquivo.stem}_pt.png").exists():
-                self.log(f"[{index}/{total_arquivos}] Pulando {arquivo.name} (já traduzida).")
-                self.atualizar_status(f"[{pdf_path.stem}] Pulando {index}/{total_arquivos}...", progresso)
+            if self._pagina_ja_processada(pdf_path, arquivo, pasta_arquivada, modo):
+                self.log(f"[{pos}/{total_selecionadas} | Pág. {num_pagina}/{total_livro}] Pulando {arquivo.name} (já processada no modo {modo}).")
+                self.atualizar_status(f"[{pdf_path.stem}] Pulando pág. {num_pagina} ({pos}/{total_selecionadas})...", progresso)
                 continue
 
-            self.log(f"[{index}/{total_arquivos}] Enviando {arquivo.name}...")
-            self.atualizar_status(f"[{pdf_path.stem}] Traduzindo {index} de {total_arquivos}...", progresso)
+            if self._imagem_em_branco(arquivo):
+                self._tratar_pagina_em_branco(
+                    pdf_path, arquivo, destino, modo, "Folha em branco detectada automaticamente."
+                )
+                self.atualizar_status(f"[{pdf_path.stem}] Pág. {num_pagina} em branco (pulando)...", progresso)
+                continue
 
-            if self._processar_pagina(page, arquivo, destino, prompt_traducao):
+            self.log(f"[{pos}/{total_selecionadas} | Pág. {num_pagina}/{total_livro}] Enviando {arquivo.name} (modo: {modo})...")
+            self.atualizar_status(f"[{pdf_path.stem}] Processando pág. {num_pagina} ({pos} de {total_selecionadas})...", progresso)
+
+            if self._processar_pagina(page, pdf_path, arquivo, destino, prompt_traducao, timeout_segundos, modo):
                 processadas_sessao += 1
                 lote_atual = processadas_sessao % tamanho_lote or tamanho_lote
-                self.log(f"  -> Sucesso! Salva em: {destino.name} (Lote: {lote_atual}/{tamanho_lote})")
+                self.log(f"  -> Sucesso! Página {num_pagina} concluída (Lote: {lote_atual}/{tamanho_lote})")
 
-                if self.rodando and index < total_arquivos:
+                if self.rodando and pos < total_selecionadas:
                     self._executar_pausa_cadencia(processadas_sessao, tamanho_lote, minutos_pausa, progresso)
 
         return processadas_sessao
 
-def executar_fluxo(self, pdf_path: Path):
+    def _verificar_e_arquivar_obra(
+        self, pdf_path: Path, arquivos: list[Path], pasta_arquivada: Path, modo: str
+    ):
+        todas_concluidas = all(
+            self._pagina_ja_processada(pdf_path, img, pasta_arquivada, modo)
+            for img in arquivos
+        )
+
+        if todas_concluidas and self.rodando:
+            self.log(f"\nObra '{pdf_path.stem}' 100% concluída no modo '{modo}'! Organizando arquivos...")
+            self._arquivar_obra_concluida(pdf_path, arquivos)
+        elif not todas_concluidas:
+            self.log(f"\n[AVISO] Obra '{pdf_path.stem}' ainda possui páginas pendentes no livro completo. Arquivos mantidos para retomada.")
+
+    def executar_fluxo(
+        self, pdf_path: Path, paginas_alvo: list[int] | None = None,
+        modo: str = "imagem", prompt_traducao: str = PROMPT_IMAGEM_PADRAO
+    ):
+        concluiu_sem_erro = False
         try:
             tamanho_lote = int(self.entry_lote.get())
             minutos_pausa = float(self.entry_pausa.get())
-            prompt_traducao = self.txt_prompt.get("1.0", "end").strip()
+            timeout_segundos = int(self.entry_timeout.get())
 
             if not pdf_path.exists():
                 self.log(f"[ERRO] Arquivo PDF não encontrado: {pdf_path.name}")
                 return
 
+            self.log(f"\n=== Iniciando processamento em MODO {modo.upper()} ===")
             self.atualizar_status("Abrindo navegador...", 0)
 
             with sync_playwright() as p:
@@ -658,24 +1192,36 @@ def executar_fluxo(self, pdf_path: Path):
                     return
 
                 self.falhas_consecutivas = 0
-                arquivos = self._extrair_paginas_do_pdf(pdf_path)
+                todos_arquivos = self._extrair_paginas_do_pdf(pdf_path)
+                total_livro = len(todos_arquivos)
+
+                if paginas_alvo:
+                    arquivos_filtrados = [(n, todos_arquivos[n - 1]) for n in paginas_alvo if 1 <= n <= total_livro]
+                    self.log(f"Filtro ativo: processando {len(arquivos_filtrados)} página(s) selecionada(s): {paginas_alvo}")
+                else:
+                    arquivos_filtrados = list(enumerate(todos_arquivos, start=1))
+
                 pasta_arquivada = self.pasta_saida / f"{pdf_path.stem} (traduzido)"
 
                 processadas_sessao = self._processar_lista_paginas(
-                    page, pdf_path, arquivos, pasta_arquivada, tamanho_lote, minutos_pausa, prompt_traducao
+                    page, pdf_path, arquivos_filtrados, total_livro,
+                    pasta_arquivada, tamanho_lote, minutos_pausa, timeout_segundos, prompt_traducao, modo
                 )
 
-                self._verificar_e_arquivar_obra(pdf_path, arquivos, pasta_arquivada)
+                self._verificar_e_arquivar_obra(pdf_path, todos_arquivos, pasta_arquivada, modo)
                 context.close()
 
                 if self.rodando:
+                    concluiu_sem_erro = True
                     self.atualizar_status("Processo finalizado!", 1.0)
-                self.log(f"\nEncerrado! Total traduzido nesta sessão: {processadas_sessao}")
+                self.log(f"\nEncerrado! Total processado nesta sessão: {processadas_sessao}")
 
         except Exception as erro_geral:
             self.log(f"[ERRO CRÍTICO] {erro_geral}")
         finally:
+            self._tocar_alerta_sonoro(tipo="sucesso" if concluiu_sem_erro else "alerta")
             self._finalizar_ui()
+
 
 if __name__ == "__main__":
     app = TradutorRPGGui()
