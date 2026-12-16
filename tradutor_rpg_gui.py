@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -157,9 +158,11 @@ class TradutorRPGGui(ctk.CTk):
 
         self.diretorio_base = diretorio_base or DIRETORIO_BASE
         self.arquivo_ini = self.diretorio_base / "tradutor_rpg_gui.ini"
+        self.arquivo_log = self.diretorio_base / "tradutor_rpg_gui.log"
+        self._lock_log = threading.Lock()
 
         self.title("Tradutor Visual de RPG - Gemini Automator")
-        self.geometry("780x730")
+        self.geometry("780x755")
         self.resizable(False, False)
 
         self.config_ini = self._carregar_ou_criar_ini()
@@ -330,7 +333,16 @@ class TradutorRPGGui(ctk.CTk):
             font=ctk.CTkFont(size=12, weight="bold"),
             anchor="w",
         )
-        self.lbl_info_paginas_pdf.grid(row=1, column=0, columnspan=3, padx=10, pady=(0, 2), sticky="w")
+        self.lbl_info_paginas_pdf.grid(row=1, column=0, columnspan=3, padx=10, pady=(0, 1), sticky="w")
+
+        self.lbl_progresso_paginas = ctk.CTkLabel(
+            frame_arquivos,
+            text="Páginas processadas: Texto [ 0 / 0 ]  |  Imagens [ 0 / 0 ]",
+            text_color="#80cbc4",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_progresso_paginas.grid(row=2, column=0, columnspan=3, padx=10, pady=(0, 2), sticky="w")
 
         info_pastas = (
             f"Originais: {self.config_ini['PASTAS']['pasta_original']}  |  "
@@ -340,7 +352,7 @@ class TradutorRPGGui(ctk.CTk):
         ctk.CTkLabel(
             frame_arquivos, text=info_pastas, text_color="#a0a0a0",
             font=ctk.CTkFont(size=11), anchor="w"
-        ).grid(row=2, column=0, columnspan=3, padx=10, pady=(0, 8), sticky="w")
+        ).grid(row=3, column=0, columnspan=3, padx=10, pady=(0, 8), sticky="w")
 
         frame_config = ctk.CTkFrame(self)
         frame_config.pack(fill="x", padx=20, pady=5)
@@ -428,31 +440,37 @@ class TradutorRPGGui(ctk.CTk):
         frame_botoes.pack(fill="x", padx=20, pady=8)
 
         self.btn_iniciar = ctk.CTkButton(
-            frame_botoes, text="▶ Iniciar Tradução", width=135, fg_color="#2e7d32", hover_color="#1b5e20",
+            frame_botoes, text="▶ Iniciar", width=105, fg_color="#2e7d32", hover_color="#1b5e20",
             font=ctk.CTkFont(weight="bold"), state="disabled", command=self.iniciar_thread
         )
-        self.btn_iniciar.pack(side="left", padx=(0, 6))
+        self.btn_iniciar.pack(side="left", padx=(0, 5))
 
         self.btn_confirmar_login = ctk.CTkButton(
-            frame_botoes, text="✔ Já fiz Login", width=120, fg_color="#1565c0", hover_color="#0d47a1",
+            frame_botoes, text="✔ Já fiz Login", width=110, fg_color="#1565c0", hover_color="#0d47a1",
             state="disabled", command=self.confirmar_login
         )
-        self.btn_confirmar_login.pack(side="left", padx=6)
+        self.btn_confirmar_login.pack(side="left", padx=5)
 
         self.btn_livros_prontos = ctk.CTkButton(
-            frame_botoes, text="📚 Livros Traduzidos", width=140, fg_color="#455a64", hover_color="#263238",
+            frame_botoes, text="📚 Traduzidos", width=115, fg_color="#455a64", hover_color="#263238",
             command=self._abrir_janela_traduzidos
         )
-        self.btn_livros_prontos.pack(side="left", padx=6)
+        self.btn_livros_prontos.pack(side="left", padx=5)
 
         self.btn_gerar_pdf_a4 = ctk.CTkButton(
-            frame_botoes, text="📄 Gerar PDF A4", width=130, fg_color="#6a1b9a", hover_color="#4a148c",
+            frame_botoes, text="📄 PDF A4", width=95, fg_color="#6a1b9a", hover_color="#4a148c",
             command=self._selecionar_pasta_e_gerar_pdf_a4
         )
-        self.btn_gerar_pdf_a4.pack(side="left", padx=6)
+        self.btn_gerar_pdf_a4.pack(side="left", padx=5)
+
+        self.btn_reordenar_txt = ctk.CTkButton(
+            frame_botoes, text="🔃 Reordenar TXT", width=125, fg_color="#00695c", hover_color="#004d40",
+            command=self._selecionar_e_reordenar_txt
+        )
+        self.btn_reordenar_txt.pack(side="left", padx=5)
 
         self.btn_parar = ctk.CTkButton(
-            frame_botoes, text="⏹ Parar", width=95, fg_color="#c62828", hover_color="#8e0000",
+            frame_botoes, text="⏹ Parar", width=85, fg_color="#c62828", hover_color="#8e0000",
             state="disabled", command=self.parar_execucao
         )
         self.btn_parar.pack(side="right")
@@ -553,15 +571,204 @@ class TradutorRPGGui(ctk.CTk):
             self._tocar_alerta_sonoro(tipo="sucesso" if sucesso else "alerta")
             self.after(0, lambda: self.btn_gerar_pdf_a4.configure(state="normal"))
 
+    def _extrair_numero_pagina_bloco(self, nome_pagina: str) -> tuple[int, str]:
+        """Extrai o número da página de 'ARQUIVO-pagina-021.jpg' para ordenação numérica."""
+        match = re.search(r"-pagina-(\d+)", nome_pagina, re.IGNORECASE)
+        if match:
+            return (int(match.group(1)), nome_pagina.lower())
+        numeros = re.findall(r"\d+", nome_pagina)
+        return (int(numeros[-1]) if numeros else 999999, nome_pagina.lower())
+
+    def _parsear_blocos_txt(self, arquivo_txt: Path) -> tuple[dict[str, tuple[tuple[int, str], str]], int]:
+        """Lê um arquivo .txt extraído e retorna (dict_blocos_unicos, total_matches)."""
+        conteudo = arquivo_txt.read_text(encoding="utf-8")
+        padrao_bloco = re.compile(
+            r"(={20,}\s*\r?\nPÁGINA:\s*(.+?)\s*\r?\n={20,}\s*\r?\n)(.*?)(?=\r?\n={20,}\s*\r?\nPÁGINA:|\Z)",
+            re.DOTALL,
+        )
+        matches = list(padrao_bloco.finditer(conteudo))
+        blocos_unicos: dict[str, tuple[tuple[int, str], str]] = {}
+
+        for m in matches:
+            nome_pag = m.group(2).strip()
+            corpo = m.group(3).strip()
+            cabecalho_limpo = f"{'=' * 50}\nPÁGINA: {nome_pag}\n{'=' * 50}\n"
+            chave_ordem = self._extrair_numero_pagina_bloco(nome_pag)
+            blocos_unicos[nome_pag] = (chave_ordem, f"{cabecalho_limpo}{corpo}\n")
+
+        return blocos_unicos, len(matches)
+
+    def _salvar_blocos_ordenados_txt(self, arquivo_txt: Path, blocos_unicos: dict[str, tuple[tuple[int, str], str]]):
+        """Cria backup .bak.txt e grava os blocos ordenados numericamente no arquivo."""
+        blocos_ordenados = sorted(blocos_unicos.values(), key=lambda item: item[0])
+        backup_path = arquivo_txt.with_suffix(".bak.txt")
+        shutil.copy2(arquivo_txt, backup_path)
+        texto_final = "\n" + "\n".join(bloco for _, bloco in blocos_ordenados)
+        arquivo_txt.write_text(texto_final, encoding="utf-8")
+        return len(blocos_ordenados), backup_path
+
+    def _selecionar_e_reordenar_txt(self):
+        """Reordena numericamente o .txt selecionado e sincroniza/reordena automaticamente o par (-org / -ptbr)."""
+        caminho_txt = filedialog.askopenfilename(
+            title="Selecione o arquivo .txt (-ptbr.txt ou -org.txt) para reordenar",
+            initialdir=str(self.pasta_saida),
+            filetypes=[("Arquivos de Texto", "*.txt")],
+        )
+        if not caminho_txt:
+            return
+
+        arquivo_txt = Path(caminho_txt)
+        try:
+            blocos_alvo, total_matches = self._parsear_blocos_txt(arquivo_txt)
+            if not blocos_alvo:
+                messagebox.showwarning(
+                    "Formato não reconhecido",
+                    f"Nenhum bloco no padrão 'PÁGINA: ...' foi encontrado em '{arquivo_txt.name}'.",
+                )
+                return
+
+            sincronizadas_ptbr = 0
+            # Verifica se existe o par correspondente (-org.txt / -ptbr.txt) na mesma pasta
+            par_org: Path | None = None
+            par_ptbr: Path | None = None
+
+            if arquivo_txt.name.endswith("-ptbr.txt"):
+                par_ptbr = arquivo_txt
+                candidato_org = arquivo_txt.with_name(arquivo_txt.name[:-9] + "-org.txt")
+                if candidato_org.exists():
+                    par_org = candidato_org
+            elif arquivo_txt.name.endswith("-org.txt"):
+                par_org = arquivo_txt
+                candidato_ptbr = arquivo_txt.with_name(arquivo_txt.name[:-8] + "-ptbr.txt")
+                if candidato_ptbr.exists():
+                    par_ptbr = candidato_ptbr
+
+            if par_org and par_ptbr:
+                blocos_org = blocos_alvo if par_org == arquivo_txt else self._parsear_blocos_txt(par_org)[0]
+                blocos_ptbr = blocos_alvo if par_ptbr == arquivo_txt else self._parsear_blocos_txt(par_ptbr)[0]
+
+                # Sincroniza páginas de arte/sem texto que existam no -org.txt mas faltaram no -ptbr.txt
+                for nome_pag, (chave_ordem, _) in blocos_org.items():
+                    if nome_pag not in blocos_ptbr:
+                        cabecalho_limpo = f"{'=' * 50}\nPÁGINA: {nome_pag}\n{'=' * 50}\n"
+                        blocos_ptbr[nome_pag] = (
+                            chave_ordem,
+                            f"{cabecalho_limpo}[Página ilustrativa / sem texto para tradução]\n",
+                        )
+                        sincronizadas_ptbr += 1
+
+                qtd_org, _ = self._salvar_blocos_ordenados_txt(par_org, blocos_org)
+                qtd_ptbr, backup_path = self._salvar_blocos_ordenados_txt(par_ptbr, blocos_ptbr)
+                total_pags = qtd_ptbr
+                duplicadas_removidas = total_matches - len(blocos_alvo)
+
+                self.log(
+                    f"\n[REORDENAR TXT] Par sincronizado e reordenado: '{par_org.name}' ({qtd_org} págs) "
+                    f"e '{par_ptbr.name}' ({qtd_ptbr} págs)."
+                )
+                if sincronizadas_ptbr > 0:
+                    self.log(f"  -> {sincronizadas_ptbr} página(s) ilustrativa(s) sincronizada(s) no '{par_ptbr.name}'.")
+                self.log(f"  -> Backups salvos com sufixo .bak.txt")
+            else:
+                total_pags, backup_path = self._salvar_blocos_ordenados_txt(arquivo_txt, blocos_alvo)
+                duplicadas_removidas = total_matches - total_pags
+                self.log(f"\n[REORDENAR TXT] '{arquivo_txt.name}' reordenado com sucesso: {total_pags} página(s).")
+                self.log(f"  -> Backup salvo em: {backup_path.name}")
+
+            self._atualizar_contadores_progresso()
+            msg_dup = f"\nDuplicatas removidas: {duplicadas_removidas}" if duplicadas_removidas > 0 else ""
+            msg_sync = (
+                f"\nPáginas sem texto sincronizadas no -ptbr.txt: {sincronizadas_ptbr}"
+                if sincronizadas_ptbr > 0
+                else ""
+            )
+
+            self.atualizar_status(f"TXT reordenado: {total_pags} páginas em ordem crescente.")
+            self._tocar_alerta_sonoro(tipo="sucesso")
+            messagebox.showinfo(
+                "TXT Reordenado",
+                f"Reordenação concluída com sucesso!\n\n"
+                f"Total de páginas ordenadas: {total_pags}{msg_dup}{msg_sync}\n"
+                f"Backup anterior salvo como: {backup_path.name}",
+            )
+        except Exception as e:
+            self.log(f"[ERRO REORDENAR TXT] Falha ao reordenar '{arquivo_txt.name}': {e}")
+            self._tocar_alerta_sonoro(tipo="alerta")
+            messagebox.showerror("Erro ao reordenar TXT", str(e))
+
     def _definir_todas_paginas(self):
         self.entry_paginas.delete(0, "end")
         self.entry_paginas.insert(0, "todas")
 
+    def _contar_paginas_processadas_texto(self, nome_base: str) -> int:
+        """Conta quantas páginas únicas já constam no -ptbr.txt (na pasta saída ou subpasta arquivada)."""
+        paginas_unicas: set[str] = set()
+        candidatos = [
+            self.pasta_saida / f"{nome_base}-ptbr.txt",
+            self.pasta_saida / f"{nome_base} (traduzido)" / f"{nome_base}-ptbr.txt",
+        ]
+        for txt_ptbr in candidatos:
+            if txt_ptbr.exists():
+                try:
+                    conteudo = txt_ptbr.read_text(encoding="utf-8")
+                    paginas_unicas.update(re.findall(r"^PÁGINA:\s*(.+)$", conteudo, flags=re.MULTILINE))
+                except Exception:
+                    pass
+        return len(paginas_unicas)
+
+    def _contar_paginas_processadas_imagem(self, nome_base: str) -> int:
+        """Conta quantas imagens traduzidas (_pt.*) já existem na pasta saída ou na subpasta arquivada."""
+        imagens_unicas: set[str] = set()
+        extensoes = {".png", ".jpg", ".jpeg", ".webp"}
+        pastas = [
+            self.pasta_saida,
+            self.pasta_saida / f"{nome_base} (traduzido)",
+        ]
+        for pasta in pastas:
+            if pasta.exists():
+                for arq in pasta.glob(f"{nome_base}-pagina-*_pt.*"):
+                    if arq.is_file() and arq.suffix.lower() in extensoes:
+                        imagens_unicas.add(arq.stem)
+        return len(imagens_unicas)
+
+    def _atualizar_contadores_progresso(self, nome_base: str | None = None, total_paginas: int | None = None):
+        """Atualiza o label 'Páginas processadas: Texto [ X / N ] | Imagens [ Y / N ]' na interface."""
+        if not hasattr(self, "lbl_progresso_paginas"):
+            return
+
+        if nome_base is None:
+            nome_pdf = self.var_nome_pdf.get() if hasattr(self, "var_nome_pdf") else ""
+            if nome_pdf and nome_pdf.lower().endswith(".pdf"):
+                nome_base = Path(nome_pdf).stem
+            elif self.pdfs_disponiveis:
+                nome_base = self.pdfs_disponiveis[0].stem
+            else:
+                self.after(
+                    0,
+                    lambda: self.lbl_progresso_paginas.configure(
+                        text="Páginas processadas: Texto [ 0 / 0 ]  |  Imagens [ 0 / 0 ]"
+                    ),
+                )
+                return
+
+        if total_paginas is None:
+            total_paginas = self.total_paginas_pdf_atual
+
+        qtd_texto = self._contar_paginas_processadas_texto(nome_base)
+        qtd_imagem = self._contar_paginas_processadas_imagem(nome_base)
+
+        texto_label = (
+            f"Páginas processadas: Texto [ {qtd_texto} / {total_paginas} ]  |  "
+            f"Imagens [ {qtd_imagem} / {total_paginas} ]"
+        )
+        self.after(0, lambda t=texto_label: self.lbl_progresso_paginas.configure(text=t))
+
     def _atualizar_contagem_paginas_pdf(self, nome_pdf: str):
         pdf_path = self.pasta_pdf / nome_pdf
-        if not pdf_path.exists():
+        if not nome_pdf or not pdf_path.exists():
             self.total_paginas_pdf_atual = 0
             self.lbl_info_paginas_pdf.configure(text="Total de páginas do PDF: 0")
+            self._atualizar_contadores_progresso("", 0)
             return
 
         try:
@@ -570,9 +777,11 @@ class TradutorRPGGui(ctk.CTk):
             self.lbl_info_paginas_pdf.configure(
                 text=f"Total de páginas do PDF: {self.total_paginas_pdf_atual} (páginas 1 a {self.total_paginas_pdf_atual})"
             )
+            self._atualizar_contadores_progresso(pdf_path.stem, self.total_paginas_pdf_atual)
         except Exception as e:
             self.total_paginas_pdf_atual = 0
             self.lbl_info_paginas_pdf.configure(text=f"Erro ao ler páginas do PDF: {e}")
+            self._atualizar_contadores_progresso(pdf_path.stem, 0)
 
     def _ao_selecionar_pdf_dropdown(self, nome_selecionado: str):
         self._atualizar_contagem_paginas_pdf(nome_selecionado)
@@ -672,10 +881,25 @@ class TradutorRPGGui(ctk.CTk):
         except Exception as e:
             self.log(f"[ERRO] Não foi possível copiar o PDF: {e}")
 
+    def _gravar_linha_arquivo_log(self, texto: str):
+        """Anexa a linha com timestamp no arquivo tradutor_rpg_gui.log de forma thread-safe."""
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        linhas = texto.splitlines() or [""]
+        bloco = "".join(f"[{timestamp}] {linha}\n" for linha in linhas)
+        try:
+            with self._lock_log:
+                with open(self.arquivo_log, "a", encoding="utf-8") as f:
+                    f.write(bloco)
+        except Exception:
+            pass
+
     def log(self, mensagem):
+        texto = str(mensagem)
+        self._gravar_linha_arquivo_log(texto)
+
         def _append():
             self.console.configure(state="normal")
-            self.console.insert("end", mensagem + "\n")
+            self.console.insert("end", texto + "\n")
             self.console.see("end")
             self.console.configure(state="disabled")
         self.after(0, _append)
@@ -873,7 +1097,7 @@ class TradutorRPGGui(ctk.CTk):
         return None
 
     def _salvar_textos_das_tags(self, texto_completo: str, pdf_path: Path, nome_pagina: str) -> bool:
-        """Extrai blocos entre delimitadores (com ou sem espaços extras) e salva em -org.txt e -ptbr.txt."""
+        """Extrai blocos entre delimitadores e salva em -org.txt e -ptbr.txt (garantindo sincronia)."""
         match_org = re.search(r"=+\s*ORIGINAL\s*=+(.*?)=+\s*FIM_ORIGINAL\s*=+", texto_completo, re.DOTALL | re.IGNORECASE)
         match_pt = re.search(r"=+\s*TRADUCAO\s*=+(.*?)=+\s*FIM_TRADUCAO\s*=+", texto_completo, re.DOTALL | re.IGNORECASE)
 
@@ -881,46 +1105,72 @@ class TradutorRPGGui(ctk.CTk):
             return False
 
         cabecalho = f"\n{'=' * 50}\nPÁGINA: {nome_pagina}\n{'=' * 50}\n"
+        arquivo_org = self.pasta_saida / f"{pdf_path.stem}-org.txt"
+        arquivo_pt = self.pasta_saida / f"{pdf_path.stem}-ptbr.txt"
 
-        if match_org:
-            arquivo_org = self.pasta_saida / f"{pdf_path.stem}-org.txt"
+        texto_org = match_org.group(1).strip() if match_org else "[Sem texto original extraído]"
+        texto_pt = (
+            match_pt.group(1).strip()
+            if (match_pt and match_pt.group(1).strip())
+            else "[Página ilustrativa / sem texto para tradução]"
+        )
+
+        # Evita duplicar entrada se a página já constar no arquivo
+        marcador_pagina = f"PÁGINA: {nome_pagina}"
+
+        if not (arquivo_org.exists() and marcador_pagina in arquivo_org.read_text(encoding="utf-8")):
             with open(arquivo_org, "a", encoding="utf-8") as f:
-                f.write(cabecalho + match_org.group(1).strip() + "\n")
+                f.write(cabecalho + texto_org + "\n")
             self.log(f"  -> Texto original anexado em: {arquivo_org.name}")
 
-        if match_pt:
-            arquivo_pt = self.pasta_saida / f"{pdf_path.stem}-ptbr.txt"
+        if not (arquivo_pt.exists() and marcador_pagina in arquivo_pt.read_text(encoding="utf-8")):
             with open(arquivo_pt, "a", encoding="utf-8") as f:
-                f.write(cabecalho + match_pt.group(1).strip() + "\n")
+                f.write(cabecalho + texto_pt + "\n")
             self.log(f"  -> Texto traduzido anexado em: {arquivo_pt.name}")
 
         return True
 
     def _baixar_via_botao_ui(self, page, imagem_gerada, destino: Path):
-        """Fallback: passa o mouse no card da imagem e clica no botão de download da interface."""
+        """Fallback: abre o menu '...' sobre a imagem (ou clica no download direto) e salva o arquivo."""
         card_imagem = page.locator("generated-image, single-image").last
         alvo_hover = card_imagem if card_imagem.count() > 0 else imagem_gerada
 
         alvo_hover.scroll_into_view_if_needed()
         alvo_hover.hover(force=True)
-        time.sleep(1.5)
+        time.sleep(1.0)
 
+        # 1. Tenta clicar no botão '...' (Mais opções) no canto superior direito da imagem, se existir
+        btn_mais_opcoes = alvo_hover.locator(
+            'button[aria-label*="Mais"], button[aria-label*="More"], '
+            'button:has(mat-icon[fonticon="more_vert"]), button:has-text("...")'
+        ).last
+        if btn_mais_opcoes.count() > 0 and btn_mais_opcoes.is_visible():
+            btn_mais_opcoes.click(force=True)
+            time.sleep(0.8)
+
+        # 2. Procura o botão ou item de menu de Download (inclusive dentro de overlays/cdk-overlay-container)
         btn_download = page.locator(
             'button[data-test-id*="download"]:visible, '
             'button[aria-label*="Download"]:visible, '
             'button[aria-label*="Baixar"]:visible, '
             'button[aria-label*="download"]:visible, '
+            '[role="menuitem"]:has-text("Baixar"):visible, '
+            '[role="menuitem"]:has-text("Download"):visible, '
             'button:has(mat-icon[fonticon="download"]):visible'
         ).last
 
-        btn_download.wait_for(state="visible", timeout=10000)
-        with page.expect_download(timeout=60000) as download_info:
-            btn_download.click(force=True)
+        if btn_download.count() > 0:
+            btn_download.wait_for(state="visible", timeout=8000)
+            with page.expect_download(timeout=60000) as download_info:
+                btn_download.click(force=True)
+            download_info.value.save_as(str(destino))
+            return
 
-        download_info.value.save_as(str(destino))
+        # 3. Último recurso: captura a imagem renderizada em alta resolução diretamente do elemento <img>
+        imagem_gerada.screenshot(path=str(destino), type="png")
 
     def _baixar_imagem_visivel(self, page, imagem_gerada, destino: Path):
-        """Aguarda a imagem renderizar por completo e baixa diretamente via sessão autenticada (com fallback de UI)."""
+        """Aguarda a imagem renderizar por completo e extrai os bytes via navegador (com fallback de UI)."""
         for _ in range(15):
             largura = imagem_gerada.evaluate("img => img.complete ? img.naturalWidth : 0")
             if largura and largura > 100:
@@ -929,11 +1179,24 @@ class TradutorRPGGui(ctk.CTk):
 
         src = imagem_gerada.get_attribute("src") or ""
 
-        if src.startswith("http"):
-            resposta = page.request.get(src, timeout=60000)
-            if resposta.ok:
-                destino.write_bytes(resposta.body())
-                return
+        # Tenta baixar via fetch no contexto da página (funciona tanto para https:// quanto para blob:)
+        if src.startswith("http") or src.startswith("blob:"):
+            try:
+                bytes_b64 = imagem_gerada.evaluate("""async (img) => {
+                    const resp = await fetch(img.src);
+                    const blob = await resp.blob();
+                    return await new Promise((resolve) => {
+                        const reader = new FileReader();
+                        reader.onloadend = () => resolve(reader.result.split(',')[1]);
+                        reader.readAsDataURL(blob);
+                    });
+                }""")
+                if bytes_b64:
+                    import base64
+                    destino.write_bytes(base64.b64decode(bytes_b64))
+                    return
+            except Exception:
+                pass
 
         self._baixar_via_botao_ui(page, imagem_gerada, destino)
 
@@ -1130,6 +1393,7 @@ class TradutorRPGGui(ctk.CTk):
                 self._tratar_pagina_em_branco(
                     pdf_path, arquivo, destino, modo, "Folha em branco detectada automaticamente."
                 )
+                self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
                 self.atualizar_status(f"[{pdf_path.stem}] Pág. {num_pagina} em branco (pulando)...", progresso)
                 continue
 
@@ -1138,6 +1402,7 @@ class TradutorRPGGui(ctk.CTk):
 
             if self._processar_pagina(page, pdf_path, arquivo, destino, prompt_traducao, timeout_segundos, modo):
                 processadas_sessao += 1
+                self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
                 lote_atual = processadas_sessao % tamanho_lote or tamanho_lote
                 self.log(f"  -> Sucesso! Página {num_pagina} concluída (Lote: {lote_atual}/{tamanho_lote})")
 
@@ -1194,6 +1459,7 @@ class TradutorRPGGui(ctk.CTk):
                 self.falhas_consecutivas = 0
                 todos_arquivos = self._extrair_paginas_do_pdf(pdf_path)
                 total_livro = len(todos_arquivos)
+                self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
 
                 if paginas_alvo:
                     arquivos_filtrados = [(n, todos_arquivos[n - 1]) for n in paginas_alvo if 1 <= n <= total_livro]
