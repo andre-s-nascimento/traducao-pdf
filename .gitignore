@@ -14,3 +14,8 @@
 /RED_BORG_Character_Sheet.pdf
 /livros_traduzidos_pdf
 PaperForge-MVP.zip
+/.coverage
+
+/.pytest_cache
+/__pycache__
+vetorizar_emblemas.py

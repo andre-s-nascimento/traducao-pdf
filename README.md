@@ -1,40 +1,59 @@
 # 🎲 Tradutor Visual de RPG — Gemini Automator
 
-Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que automatiza a tradução visual de livros e suplementos de RPG em PDF para o português do Brasil, preservando o layout original, tipografia, ilustrações e texturas de fundo por meio da edição de imagens do **Google Gemini Web** (**Playwright**).
+Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que automatiza a tradução de livros e suplementos de RPG em PDF para o português do Brasil por meio do **Google Gemini Web** (**Playwright**). Opera em dois modos independentes: **Tradução Visual (Imagem PNG)** — preservando o layout original, tipografia, ilustrações e texturas — e **Extração em Texto (`.txt`)**, gerando arquivos bilíngues sincronizados (original e PT-BR).
 
 ---
 
 ## ✨ Funcionalidades
 
-* **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
-* **Seleção Inteligente de Obras:**
-  * Bloqueia o início caso a pasta `./livro_pdf` esteja vazia, permitindo importar um PDF diretamente pela interface.
-  * Exibe o nome do arquivo em caixa fixa quando há apenas 1 livro na pasta ou converte o campo automaticamente em um **menu dropdown** caso existam múltiplos PDFs, permitindo escolher exatamente qual obra processar.
-* **Automação Web com Sessão Persistente (`Playwright`):** Utiliza um perfil dedicado do Chromium (`./perfil_chrome_gemini`), mantendo o login da sua conta Google salvo entre sessões sem consumir créditos extras de API.
-* **Controle de Cadência e Proteção contra Rate Limit:**
-  * Aplica intervalos aleatórios entre páginas (20s a 35s) e pausas programadas entre lotes (configuráveis em minutos).
-  * Monitora respostas do Gemini em tempo real para detectar avisos de limite diário ou timeouts consecutivos, interrompendo a execução com segurança para retomada posterior sem perda de progresso.
-* **Retomada Automática:** Ignora páginas já extraídas ou já traduzidas em execuções anteriores.
-* **Arquivamento e Biblioteca Integrada:**
-  * Ao concluir 100% de um livro, move automaticamente as páginas traduzidas para `./obra_traduzida/<Nome do Livro> (traduzido)` e transfere o PDF original para `./livros_traduzidos_pdf`.
-  * Inclui o modal **📚 Livros Traduzidos**, que exibe todas as obras concluídas, a contagem de páginas de cada uma e um botão para abrir o diretório diretamente no Explorador de Arquivos.
-* **Configuração Persistente (`.ini`):** Salva diretórios, tamanho de lote, tempo de pausa e prompt personalizado em `tradutor_rpg_gui.ini`.
+- **Dois Modos de Operação (Switch na Interface):**
+  - **🖼️ Modo Imagem (PNG):** Envia cada página para edição no Gemini e salva a versão traduzida como `<pagina>_pt.png`. Mantém um prompt exclusivo para tradução visual e **ignora respostas puramente em texto** para garantir a geração da imagem.
+  - **📝 Modo Texto (`.txt`):** Extrai o texto original e a tradução em PT-BR utilizando delimitadores (`=== ORIGINAL ===` / `=== TRADUCAO ===`), gravando de forma sincronizada nos arquivos `<livro>-org.txt` e `<livro>-ptbr.txt`. Mantém um prompt dedicado separado no `.ini`.
+- **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
+- **Seleção Inteligente de Obras e Páginas:**
+  - Bloqueia o início caso a pasta `./livro_pdf` esteja vazia, permitindo importar um PDF diretamente pela interface.
+  - Exibe o nome do arquivo em caixa fixa quando há apenas 1 livro na pasta ou converte o campo automaticamente em um **menu dropdown** quando existem múltiplos PDFs.
+  - Permite filtrar o processamento por **`todas`**, páginas isoladas (ex.: `5`), intervalos (ex.: `5-23`) ou combinações (ex.: `1, 5-23`).
+- **Contadores de Progresso em Tempo Real:** Exibe o total de páginas do PDF e o avanço separado por modalidade (`Páginas processadas: Texto [ X / N ] | Imagens [ Y / N ]`), considerando tanto `./obra_traduzida` quanto subpastas já arquivadas.
+- **Detecção de Páginas em Branco e Páginas de Arte/Sem Texto:**
+  - Detecta automaticamente folhas em branco via análise de pixels (limiar de 99,2% de pixels claros) e pula o envio ao Gemini, registrando `[PÁGINA EM BRANCO]` no `.txt` ou copiando a imagem original como `_pt.png`.
+  - No **Modo Texto**, páginas ilustrativas sem texto são registradas como `[Página ilustrativa / sem texto para tradução]` no `-ptbr.txt` para evitar loops de reprocessamento.
+  - No **Modo Imagem**, quando o Gemini informa que não há texto para traduzir (ex.: páginas só de arte), copia automaticamente a imagem original como `_pt.png` e avança para a próxima página.
+- **Montagem de PDF A4 (`📄 PDF A4`) com Ajuste Proporcional Opcional:**
+  - Permite selecionar qualquer pasta de imagens e pergunta se você deseja **ajustar as imagens para `1664 x 2352 px`** antes de converter (`ImageOps.pad` com filtro `LANCZOS` e fundo branco, preservando a proporção sem distorcer a arte).
+  - Ao escolher **Sim**, salva cópias ajustadas em uma subpasta `<pasta>_ajustados` (preservando os originais) e gera o PDF A4 a partir delas; ao escolher **Não**, gera o PDF A4 direto das imagens originais.
+  - Redimensiona o resultado final para o formato exato A4 em 200 DPI (`1654x2339 px`) e grava `<Nome>_A4.pdf` em ordem natural (sem bordas).
+- **Reordenação e Sincronização de TXT (`🔃 Reordenar TXT`):** Ordena numericamente os blocos de páginas de `001` até o fim, remove duplicatas (mantendo a última versão), cria backup `.bak.txt` e sincroniza automaticamente o par `-org.txt` / `-ptbr.txt` preenchendo páginas ilustrativas faltantes.
+- **Automação Web com Sessão Persistente (`Playwright`):** Utiliza um perfil dedicado do Chromium (`./perfil_chrome_gemini`), mantendo o login da sua conta Google salvo entre sessões.
+- **Alertas Sonoros Nativos (Windows):** Emite avisos sonoros (`winsound`) quando aguarda login, ao concluir operações com sucesso (tradução, PDF A4, reordenação de TXT) ou em caso de alerta/erro.
+- **Controle de Cadência, Timeout e Proteção contra Rate Limit:**
+  - Aplica intervalos aleatórios entre páginas (20s a 35s), pausas programadas entre lotes e timeout configurável por página.
+  - Monitora avisos de limite diário do Gemini e falhas/timeouts consecutivos, interrompendo a execução com segurança para retomada posterior sem perda de progresso.
+- **Log Persistente em Arquivo:** Registra todas as ações com timestamp em `tradutor_rpg_gui.log` de forma thread-safe.
+- **Arquivamento e Biblioteca Integrada:**
+  - Ao concluir 100% de um livro no modo ativo, move automaticamente as imagens `_pt` e arquivos `.txt` para `./obra_traduzida/<Nome do Livro> (traduzido)` e transfere o PDF original para `./livros_traduzidos_pdf`.
+  - Inclui o modal **📚 Traduzidos**, listando todas as obras concluídas, contagem de imagens, indicação de arquivos `.txt` e botão para abrir a pasta no Explorador de Arquivos.
+- **Configuração Persistente (`.ini`):** Salva diretórios, modo de operação, tamanho de lote, pausa, timeout, filtro de páginas e ambos os prompts em `tradutor_rpg_gui.ini`.
 
 ---
 
 ## 📁 Estrutura de Diretórios
 
-Todas as pastas são criadas automaticamente no mesmo diretório onde o script (`.py`) ou executável (`.exe`) estiver localizado:
+Todas as pastas e arquivos de controle são criados automaticamente no mesmo diretório onde o script (`.py`) ou executável (`.exe`) estiver localizado:
 
 ```text
 tradutor_rpg/
 ├── tradutor_rpg_gui.py          # Código-fonte principal (ou .exe compilado)
+├── tradutor_rpg_gui.spec        # Especificação de empacotamento do PyInstaller
 ├── tradutor_rpg_gui.ini         # Arquivo de configurações persistentes
+├── tradutor_rpg_gui.log         # Histórico completo de execução com timestamps
+├── test_tradutor_rpg_gui.py     # Suíte de testes unitários (pytest)
 ├── livro_pdf/                   # Coloque aqui o(s) PDF(s) a serem traduzidos
 ├── livros_traduzidos_pdf/       # PDFs originais movidos após 100% de conclusão
-├── obra_original/               # Páginas extraídas do PDF em JPG
-├── obra_traduzida/              # Páginas traduzidas e subpastas "<Livro> (traduzido)"
+├── obra_original/               # Páginas extraídas do PDF em JPG (200 DPI)
+├── obra_traduzida/              # Imagens _pt.png, arquivos .txt e subpastas "<Livro> (traduzido)"
 └── perfil_chrome_gemini/        # Dados de sessão e cookies do navegador
+
 ```
 
 ---
@@ -45,13 +64,15 @@ tradutor_rpg/
 2. Instale as dependências via `pip`:
 
 ```bash
-pip install customtkinter pymupdf playwright
+pip install customtkinter pymupdf pillow playwright
+
 ```
 
-3. Instale o navegador Chromium utilizado pelo Playwright:
+1. Instale o navegador Chromium utilizado pelo Playwright:
 
 ```bash
 playwright install chromium
+
 ```
 
 ---
@@ -59,30 +80,55 @@ playwright install chromium
 ## 🚀 Como Usar
 
 ### Executando via Python
+
 ```bash
 python tradutor_rpg_gui.py
+
 ```
 
 ### Fluxo de Operação
-1. Clique em **Selecionar PDF...** (ou coloque um arquivo `.pdf` manualmente dentro da pasta `./livro_pdf`). Caso haja mais de um arquivo na pasta, selecione qual deseja traduzir no menu suspenso.
-2. Ajuste, se desejar, a **quantidade de páginas por lote**, o **tempo de pausa entre lotes** e o **Prompt de Tradução**.
-3. Clique em **▶ Iniciar Tradução**.
-4. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login (Continuar)** na interface do aplicativo.
-5. Acompanhe o progresso pelo console integrado. Caso atinja o limite diário do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa continuará exatamente da página onde parou.
-6. Clique em **📚 Livros Traduzidos** a qualquer momento para visualizar as obras finalizadas e abrir suas pastas.
+
+1. Clique em **Selecionar PDF...** (ou coloque um arquivo `.pdf` manualmente dentro da pasta `./livro_pdf`). Caso haja mais de um arquivo na pasta, escolha qual deseja processar no menu suspenso.
+2. Selecione o modo desejado no switch **Modo Texto (.txt)**:
+
+- **Desligado:** Tradução Visual (gera imagens `_pt.png`).
+- **Ligado:** Extração em Texto (gera `-org.txt` e `-ptbr.txt`).
+
+1. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo.
+2. Clique em **▶ Iniciar**.
+3. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login** na interface.
+4. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
+5. Utilize os botões utilitários a qualquer momento:
+
+- **📚 Traduzidos:** Abre a lista de obras concluídas com atalho para suas pastas.
+- **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), com opção de ajustar previamente os PNGs para `1664 x 2352 px` mantendo a proporção em `<pasta>_ajustados`.
+- **🔃 Reordenar TXT:** Ordena numericamente, remove duplicatas e sincroniza o par `-org.txt` / `-ptbr.txt` (criando backup `.bak.txt`).
+
+---
+
+## 🧪 Testes Automatizados
+
+O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota e configuração `.ini`.
+
+```bash
+pip install pytest pytest-cov
+pytest -v --cov=tradutor_rpg_gui --cov-report=term-missing
+
+```
 
 ---
 
 ## 📦 Gerando um Executável Standalone (`.exe` no Windows)
 
-Para empacotar a aplicação em um único arquivo `.exe` sem janela de terminal:
+Para empacotar a aplicação utilizando o arquivo `tradutor_rpg_gui.spec` (que já inclui `customtkinter`, `pymupdf`, `PIL` e `playwright`):
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconsole --onefile --clean tradutor_rpg_gui.py
+pyinstaller --clean tradutor_rpg_gui.spec
+
 ```
 
-O executável será gerado dentro da pasta `dist/tradutor_rpg_gui.exe`. Basta copiá-lo para a pasta desejada e executá-lo.
+O executável será gerado dentro da pasta `dist/tradutor_rpg_gui.exe`. Ele já está configurado para localizar automaticamente os navegadores do Playwright instalados em `%LOCALAPPDATA%\ms-playwright`.
 
 ---
 
@@ -98,5 +144,17 @@ pasta_traduzida = ./obra_traduzida
 [CONFIG]
 tamanho_lote = 12
 minutos_pausa = 10
-prompt = Gere uma nova imagem editando esta página anexada: traduza todos os textos em inglês para o português do Brasil, mantendo exatamente o mesmo layout, arte de fundo, texturas, fontes, cores, silhuetas e números de página. Não responda com texto, apenas gere a imagem traduzida.
-```
+timeout_segundos = 240
+paginas = todas
+modo_operacao = imagem
+prompt_imagem = Gere uma nova imagem editando esta página anexada: traduza todos os textos em inglês para o português do Brasil, mantendo exatamente o mesmo layout, arte de fundo, texturas, fontes, cores, silhuetas e números de página. Não responda com texto, apenas gere a imagem traduzida.
+prompt_texto = Extraia todo o texto desta página anexada na língua original e traduza-o fielmente para o português do Brasil, preservando a estrutura de títulos, tabelas e parágrafos. Não gere imagens. Responda EXATAMENTE no formato abaixo usando os delimitadores:
+    
+    === ORIGINAL ===
+    [cole aqui o texto extraído na língua original]
+    === FIM_ORIGINAL ===
+    
+    === TRADUCAO ===
+    [cole aqui o texto traduzido para o português do Brasil]
+    === FIM_TRADUCAO ===
+

@@ -11,6 +11,9 @@ a = Analysis(
     hiddenimports=ctk_hiddenimports + [
         'pymupdf',
         'fitz',
+        'PIL',
+        'PIL.Image',
+        'PIL.ImageOps',
         'playwright',
         'playwright.sync_api',
         'tkinter',

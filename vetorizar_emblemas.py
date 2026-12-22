@@ -1,5 +1,5 @@
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 pasta_origem = Path(r"c:\transfer\rpg_books\emblemas")
 pasta_destino = pasta_origem / "svgs_brasil_em_chamas"
