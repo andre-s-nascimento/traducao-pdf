@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pymupdf as fitz
 import pytest
+from PIL import Image
 
 from tradutor_rpg_gui import (
     SUFIXO_TXT_ORIGINAL,
@@ -181,18 +182,24 @@ def test_imagem_em_branco(app_fake, tmp_path):
 def test_executar_geracao_pdf_a4(app_fake, tmp_path):
     img1 = tmp_path / "p-1.png"
     img2 = tmp_path / "p-2.png"
-    _criar_imagem(img1, cor=(200, 50, 50), largura=200, altura=300)
+    _criar_imagem(img1, cor=(200, 50, 50), largura=100, altura=140)
     _criar_imagem(img2, cor=(50, 50, 200), largura=200, altura=300)
     destino_pdf = tmp_path / "saida_A4.pdf"
 
     with patch("tradutor_rpg_gui.messagebox.showinfo"):
-        app_fake._executar_geracao_pdf_a4([img1, img2], destino_pdf)
+        app_fake._executar_geracao_pdf_a4([img1, img2], destino_pdf, (100, 140), "black")
 
     assert destino_pdf.exists()
     with fitz.open(destino_pdf) as doc:
         assert len(doc) == 2
         assert round(doc[0].rect.width) == 595
         assert round(doc[0].rect.height) == 842
+    pasta_ajustados = tmp_path / f"{tmp_path.name}_ajustados"
+    assert sorted(path.name for path in pasta_ajustados.iterdir()) == ["p-2.png"]
+    with Image.open(pasta_ajustados / "p-2.png") as ajustada:
+        assert ajustada.size == (100, 140)
+    with Image.open(img2) as original:
+        assert original.size == (200, 300)
 
 
 # --- 7. Aguardar resposta: Modo Imagem ignora texto, copia arte sem texto e detecta limite ---

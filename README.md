@@ -20,9 +20,9 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - Detecta automaticamente folhas em branco via análise de pixels (limiar de 99,2% de pixels claros) e pula o envio ao Gemini, registrando `[PÁGINA EM BRANCO]` no `.txt` ou copiando a imagem original como `_pt.png`.
   - No **Modo Texto**, páginas ilustrativas sem texto são registradas como `[Página ilustrativa / sem texto para tradução]` no `-ptbr.txt` para evitar loops de reprocessamento.
   - No **Modo Imagem**, quando o Gemini informa que não há texto para traduzir (ex.: páginas só de arte), copia automaticamente a imagem original como `_pt.png` e avança para a próxima página.
-- **Montagem de PDF A4 (`📄 PDF A4`) com Ajuste Proporcional Opcional:**
-  - Permite selecionar qualquer pasta de imagens e pergunta se você deseja **ajustar as imagens para `1664 x 2352 px`** antes de converter (`ImageOps.pad` com filtro `LANCZOS` e fundo branco, preservando a proporção sem distorcer a arte).
-  - Ao escolher **Sim**, salva cópias ajustadas em uma subpasta `<pasta>_ajustados` (preservando os originais) e gera o PDF A4 a partir delas; ao escolher **Não**, gera o PDF A4 direto das imagens originais.
+- **Montagem de PDF A4 (`📄 PDF A4`) com Ajuste Proporcional Automático:**
+  - Permite selecionar qualquer pasta de imagens e informar no modal o tamanho alvo (padrão `1664 x 2352 px`) e a cor de preenchimento.
+  - Verifica todas as imagens e ajusta automaticamente apenas as que diferem do tamanho alvo (`ImageOps.pad` com filtro `LANCZOS`, preservando a proporção). As cópias ajustadas são salvas em `<pasta>_ajustados`, sem alterar os originais.
   - Redimensiona o resultado final para o formato exato A4 em 200 DPI (`1654x2339 px`) e grava `<Nome>_A4.pdf` em ordem natural (sem bordas).
 - **Reprocessamento Completo de PDF (`🔄 Reprocessar PDF`):**
   - Abre um modal dedicado (`JanelaReprocessarPDF`) para informar as dimensões alvo em pixels — já preenchido com **`1664 x 2352 px`** como padrão — e escolher a cor de preenchimento (`Branco` ou `Preto`).
@@ -99,7 +99,7 @@ python tradutor_rpg_gui.py
 7. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
 8. Utilize os botões utilitários a qualquer momento:
    - **📚 Traduzidos:** Abre a lista de obras concluídas com atalho para suas pastas.
-   - **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), com opção de ajustar previamente os PNGs para `1664 x 2352 px` mantendo a proporção em `<pasta>_ajustados`.
+   - **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), verifica as dimensões e ajusta automaticamente as imagens fora do tamanho informado no modal (padrão `1664 x 2352 px`), preservando os originais em `<pasta>_ajustados`.
    - **🔄 Reprocessar PDF:** Abre um modal para definir largura e altura (padrão `1664 x 2352 px`) e cor de preenchimento (`Branco` ou `Preto`), extrai o PDF selecionado, ajusta cada página com `ImageOps.pad` e remonta um novo arquivo `<nome>_reprocessado.pdf`.
    - **🔃 Reordenar TXT:** Ordena numericamente, remove duplicatas e sincroniza o par `-org.txt` / `-ptbr.txt` (criando backup `.bak.txt`).
 

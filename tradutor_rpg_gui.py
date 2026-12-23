@@ -167,11 +167,17 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
             ).pack(side="right", padx=12, pady=8)
 
 class JanelaReprocessarPDF(ctk.CTkToplevel):
-    """Modal para informar as dimensões alvo (padrão 1664 x 2352 px) ao reprocessar um PDF."""
+    """Modal para informar dimensões alvo e cor de preenchimento das imagens."""
 
-    def __init__(self, parent, callback_confirmar):
+    def __init__(
+        self,
+        parent,
+        callback_confirmar,
+        titulo="Reprocessar PDF",
+        texto_botao="Selecionar PDF e Reprocessar",
+    ):
         super().__init__(parent)
-        self.title("Reprocessar PDF")
+        self.title(titulo)
         self.geometry("390x235")
         self.resizable(False, False)
         self.callback_confirmar = callback_confirmar
@@ -214,7 +220,7 @@ class JanelaReprocessarPDF(ctk.CTkToplevel):
 
         ctk.CTkButton(
             frame_btns,
-            text="Selecionar PDF e Reprocessar",
+            text=texto_botao,
             width=205,
             fg_color="#00838f",
             hover_color="#006064",
@@ -600,7 +606,7 @@ class TradutorRPGGui(ctk.CTk):
         return [int(parte) if parte.isdigit() else parte.lower() for parte in re.split(r"(\d+)", caminho.name)]
 
     def _selecionar_pasta_e_gerar_pdf_a4(self):
-        """Abre modal para escolher a pasta com imagens, pergunta se deve ajustar para 1664x2352 e gera o PDF A4."""
+        """Seleciona imagens, solicita o tamanho alvo e gera um PDF A4."""
         pasta_escolhida = filedialog.askdirectory(
             title="Selecione a pasta contendo as imagens para gerar o PDF A4",
             initialdir=str(self.pasta_saida),
@@ -622,51 +628,75 @@ class TradutorRPGGui(ctk.CTk):
             self.log(f"[AVISO] Nenhuma imagem encontrada em '{pasta_alvo}'.")
             return
 
-        ajustar_pad = messagebox.askyesnocancel(
-            "Ajustar proporção dos PNGs?",
-            "Deseja ajustar as imagens para 1664 x 2352 px (mantendo a proporção com fundo branco) "
-            "antes de converter para PDF A4?\n\n"
-            "• Sim: salva cópias ajustadas em '<pasta>_ajustados' e gera o PDF\n"
-            "• Não: gera o PDF A4 direto com as imagens originais\n"
-            "• Cancelar: aborta a operação",
+        JanelaReprocessarPDF(
+            self,
+            lambda largura, altura, cor: self._iniciar_geracao_pdf_a4(
+                imagens, pasta_alvo, largura, altura, cor
+            ),
+            titulo="Ajustar imagens e gerar PDF A4",
+            texto_botao="Gerar PDF A4",
         )
-        if ajustar_pad is None:
-            return
 
+    def _iniciar_geracao_pdf_a4(
+        self, imagens: list[Path], pasta_alvo: Path, largura: int, altura: int, cor_fundo: str
+    ):
         nome_limpo = re.sub(r"\(traduzido\)$", "", pasta_alvo.name.rstrip(), flags=re.IGNORECASE).strip() or pasta_alvo.name
         destino_pdf = pasta_alvo / f"{nome_limpo}_A4.pdf"
 
         self.btn_gerar_pdf_a4.configure(state="disabled")
         threading.Thread(
             target=self._executar_geracao_pdf_a4,
-            args=(imagens, destino_pdf, ajustar_pad),
+            args=(imagens, destino_pdf, (largura, altura), cor_fundo),
             daemon=True,
         ).start()
 
-    def _executar_geracao_pdf_a4(self, imagens: list[Path], destino_pdf: Path, ajustar_pad: bool = False):
-        """Opcionalmente aplica ImageOps.pad (1664x2352) e monta o PDF A4 sem bordas."""
+    def _executar_geracao_pdf_a4(
+        self,
+        imagens: list[Path],
+        destino_pdf: Path,
+        tamanho_alvo: tuple[int, int] = (1664, 2352),
+        cor_fundo: str = "white",
+    ):
+        """Ajusta imagens que diferem do tamanho alvo e monta um PDF A4 sem bordas."""
         sucesso = False
         try:
             total = len(imagens)
-            imagens_para_pdf = imagens
+            largura_alvo, altura_alvo = tamanho_alvo
+            pasta_ajustados = destino_pdf.parent / f"{destino_pdf.parent.name}_ajustados"
+            imagens_para_pdf: list[Path] = []
+            total_ajustadas = 0
 
-            if ajustar_pad:
-                pasta_ajustados = destino_pdf.parent / f"{destino_pdf.parent.name}_ajustados"
-                pasta_ajustados.mkdir(parents=True, exist_ok=True)
-                tamanho_alvo = (1664, 2352)
-                imagens_para_pdf = []
-
-                self.log(f"\n[AJUSTE PNG] Ajustando {total} imagem(ns) para 1664x2352 em '{pasta_ajustados.name}'...")
-                for idx, img_path in enumerate(imagens, start=1):
-                    destino_img = pasta_ajustados / f"{img_path.stem}.png"
-                    with Image.open(img_path) as img:
-                        ajustada = ImageOps.pad(img, tamanho_alvo, method=Image.Resampling.LANCZOS, color="white")
+            for idx, img_path in enumerate(imagens, start=1):
+                with Image.open(img_path) as img:
+                    if img.size != tamanho_alvo:
+                        pasta_ajustados.mkdir(parents=True, exist_ok=True)
+                        destino_img = pasta_ajustados / f"{img_path.stem}.png"
+                        ajustada = ImageOps.pad(
+                            img,
+                            tamanho_alvo,
+                            method=Image.Resampling.LANCZOS,
+                            color=cor_fundo,
+                        )
                         ajustada.save(destino_img, format="PNG")
-                    imagens_para_pdf.append(destino_img)
-                    self.atualizar_status(f"Ajustando PNG 1664x2352: {idx}/{total}...", (idx / total) * 0.5)
+                        imagens_para_pdf.append(destino_img)
+                        total_ajustadas += 1
+                    else:
+                        imagens_para_pdf.append(img_path)
+                self.atualizar_status(
+                    f"Verificando imagens: {idx}/{total}...",
+                    (idx / total) * 0.5,
+                )
+
+            if total_ajustadas:
+                self.log(
+                    f"\n[AJUSTE IMAGENS] {total_ajustadas}/{total} imagem(ns) "
+                    f"ajustada(s) para {largura_alvo}x{altura_alvo} em '{pasta_ajustados.name}'."
+                )
+            else:
+                self.log(f"\n[AJUSTE IMAGENS] Todas as {total} imagens já estão em {largura_alvo}x{altura_alvo}.")
 
             self.log(f"\n[PDF A4] Montando '{destino_pdf.name}' com {total} página(s)...")
-            self.atualizar_status(f"Gerando PDF A4: 0/{total}...", 0.5 if ajustar_pad else 0)
+            self.atualizar_status("Gerando PDF A4...", 0.5)
 
             largura_a4, altura_a4 = fitz.paper_size("a4")  # 595 x 842 pontos
             retangulo_a4 = fitz.Rect(0, 0, largura_a4, altura_a4)
@@ -684,8 +714,7 @@ class TradutorRPGGui(ctk.CTk):
 
                 pix_a4 = None
                 pix_origem = None
-                progresso = 0.5 + (idx / total) * 0.5 if ajustar_pad else idx / total
-                self.atualizar_status(f"Montando PDF A4: página {idx}/{total}...", progresso)
+                self.atualizar_status(f"Montando PDF A4: página {idx}/{total}...", 0.5 + (idx / total) * 0.5)
 
             doc_saida.save(str(destino_pdf), garbage=4, deflate=True)
             doc_saida.close()
