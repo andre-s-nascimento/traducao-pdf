@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from tradutor_rpg_gui import (
+    PROMPT_IMAGEM_PADRAO,
     SUFIXO_TXT_ORIGINAL,
     SUFIXO_TXT_PTBR,
     TradutorRPGGui,
@@ -24,7 +25,11 @@ def app_fake(tmp_path: Path):
     app.pasta_saida = tmp_path / "obra_traduzida"
     app.perfil_chrome = tmp_path / "perfil_chrome_gemini"
     app.arquivo_prompts = tmp_path / "prompts_por_livro.json"
+    app.arquivo_progresso_glossario = tmp_path / "progresso_glossario.json"
     app.prompts_por_livro = {"imagem": {}, "texto": {}}
+    app.prompt_imagem_atual = ""
+    app.prompt_texto_atual = ""
+    app.opcao_prompt_glossario_ativa = False
 
     for p in (
         app.pasta_pdf,
@@ -145,6 +150,221 @@ def test_reordenar_e_sincronizar_par_txt(app_fake):
 
     conteudo_pt = arq_pt.read_text(encoding="utf-8")
     assert "[Página ilustrativa / sem texto para tradução]" in conteudo_pt
+
+
+def test_obter_paginas_pareadas_terminologia_usa_paginas_em_comum(app_fake):
+    arq_org = app_fake.pasta_saida / f"Glossario{SUFIXO_TXT_ORIGINAL}"
+    arq_pt = app_fake.pasta_saida / f"Glossario{SUFIXO_TXT_PTBR}"
+    arq_org.write_text(
+        app_fake._cabecalho_pagina("Glossario-pagina-001.jpg") + "Texto original sem tradução.\n"
+        + app_fake._cabecalho_pagina("Glossario-pagina-002.jpg") + "A skill is tested.\n"
+        + app_fake._cabecalho_pagina("Glossario-pagina-003.jpg") + "Unpaired source page.\n",
+        encoding="utf-8",
+    )
+    arq_pt.write_text(
+        app_fake._cabecalho_pagina("Glossario-pagina-001.jpg")
+        + "[Página ilustrativa / sem texto para tradução]\n"
+        + app_fake._cabecalho_pagina("Glossario-pagina-002.jpg")
+        + "Uma perícia é testada.\n",
+        encoding="utf-8",
+    )
+
+    paginas, paginas_sem_par = app_fake._obter_paginas_pareadas_terminologia(
+        arq_org, arq_pt
+    )
+
+    assert len(paginas) == 1
+    assert paginas_sem_par == 1
+    assert paginas == [("Glossario-pagina-002.jpg", "A skill is tested.", "Uma perícia é testada.")]
+
+
+def test_dividir_paginas_terminologia_em_lotes(app_fake):
+    paginas = [(f"p-{indice}.jpg", "original", "tradução") for indice in range(45)]
+
+    lotes = app_fake._dividir_paginas_terminologia(paginas)
+
+    assert [len(lote) for lote in lotes] == [20, 20, 5]
+    assert lotes[0][0][0] == "p-0.jpg"
+    assert lotes[-1][-1][0] == "p-44.jpg"
+
+
+def test_salvar_e_remover_checkpoint_glossario(app_fake):
+    progresso = {
+        "versao": 1,
+        "fingerprint": "abc",
+        "paginas": ["p-001.jpg"],
+        "proxima_pagina": 0,
+        "resultados_lotes": [],
+        "status": "analisando",
+    }
+
+    app_fake._salvar_progresso_glossario("Livro RPG", progresso)
+    dados = app_fake._carregar_progresso_glossario()
+    assert dados["livros"]["livro rpg"] == progresso
+
+    app_fake._remover_progresso_glossario("Livro RPG")
+    assert not app_fake.arquivo_progresso_glossario.exists()
+
+
+def test_validar_checkpoint_glossario_exige_paginas_concluidas_coerentes(app_fake):
+    paginas = [
+        (f"p-{indice:03}.jpg", "original", "tradução")
+        for indice in range(22)
+    ]
+    progresso = app_fake._criar_progresso_glossario("abc", paginas)
+    progresso["proxima_pagina"] = 20
+    progresso["resultados_lotes"] = [
+        {
+            "paginas": [pagina for pagina, _, _ in paginas[:20]],
+            "sugestoes": "Primeiro lote analisado.",
+        }
+    ]
+
+    assert app_fake._validar_progresso_glossario(progresso, "abc", paginas)
+    assert not app_fake._validar_progresso_glossario(progresso, "outro hash", paginas)
+
+    progresso["proxima_pagina"] = 21
+    assert not app_fake._validar_progresso_glossario(progresso, "abc", paginas)
+
+
+def test_analise_glossario_pode_continuar_do_lote_salvo(app_fake, tmp_path):
+    paginas = [(f"p-{indice:03}.jpg", "original", "tradução") for indice in range(25)]
+    progresso = app_fake._criar_progresso_glossario("abc", paginas)
+    app_fake._salvar_progresso_glossario("Livro RPG", progresso)
+    app_fake.perfil_chrome = tmp_path / "perfil"
+    app_fake.rodando = True
+    app_fake.log = MagicMock()
+    app_fake.atualizar_status = MagicMock()
+    app_fake.after = MagicMock()
+    app_fake._aguardar_login_usuario = MagicMock()
+    app_fake._finalizar_ui = MagicMock()
+
+    primeiro_contexto, segundo_contexto = MagicMock(), MagicMock()
+    primeiro_playwright, segundo_playwright = MagicMock(), MagicMock()
+    primeiro_contexto.pages = [MagicMock()]
+    segundo_contexto.pages = [MagicMock()]
+    primeiro_playwright.chromium.launch_persistent_context.return_value = primeiro_contexto
+    segundo_playwright.chromium.launch_persistent_context.return_value = segundo_contexto
+    primeiro_manager, segundo_manager = MagicMock(), MagicMock()
+    primeiro_manager.__enter__.return_value = primeiro_playwright
+    segundo_manager.__enter__.return_value = segundo_playwright
+
+    primeira_chamada = 0
+
+    def interromper_no_segundo_lote(_page, _prompt, _timeout):
+        nonlocal primeira_chamada
+        primeira_chamada += 1
+        if primeira_chamada == 1:
+            return "Sugestões do lote 1"
+        app_fake.rodando = False
+        return ""
+
+    with (
+        patch("tradutor_rpg_gui.sync_playwright", side_effect=[primeiro_manager, segundo_manager]),
+        patch.object(
+            app_fake,
+            "_consultar_gemini_terminologia",
+            side_effect=interromper_no_segundo_lote,
+        ),
+    ):
+        app_fake._executar_analise_terminologia("Livro RPG", paginas, progresso, 600)
+
+        salvo = app_fake._carregar_progresso_glossario()["livros"]["livro rpg"]
+        assert salvo["proxima_pagina"] == 20
+        assert len(salvo["resultados_lotes"]) == 1
+
+        app_fake.rodando = True
+
+        def responder_lotes_restantes(_page, prompt, _timeout):
+            return "Sugestões do lote 2" if "Analise o lote 2" in prompt else "Glossário consolidado"
+
+        app_fake._consultar_gemini_terminologia.side_effect = responder_lotes_restantes
+        app_fake._executar_analise_terminologia("Livro RPG", paginas, salvo, 600)
+
+    concluido = app_fake._carregar_progresso_glossario()["livros"]["livro rpg"]
+    assert concluido["proxima_pagina"] == 25
+    assert concluido["status"] == "revisar"
+    assert concluido["resultado_final"] == "Glossário consolidado"
+    assert [lote["paginas"] for lote in concluido["resultados_lotes"]] == [
+        [pagina for pagina, _, _ in paginas[:20]],
+        [pagina for pagina, _, _ in paginas[20:]],
+    ]
+
+
+def test_mesclar_glossario_prompt_adiciona_e_atualiza_bloco():
+    prompt = "Traduza a página mantendo a arte."
+    prompt = TradutorRPGGui._mesclar_glossario_prompt(prompt, "skill = perícia")
+    prompt = TradutorRPGGui._mesclar_glossario_prompt(prompt, "skill = habilidade")
+
+    assert prompt.startswith("Traduza a página mantendo a arte.")
+    assert prompt.count("=== GLOSSÁRIO DO LIVRO: INÍCIO ===") == 1
+    assert "skill = perícia" not in prompt
+    assert "skill = habilidade" in prompt
+    assert "Use as traduções padronizadas abaixo" in prompt
+
+
+def test_mesclar_glossario_prompt_rejeita_marcadores_incompletos():
+    with pytest.raises(ValueError, match="marcadores de glossário"):
+        TradutorRPGGui._mesclar_glossario_prompt(
+            "Prompt\n=== GLOSSÁRIO DO LIVRO: INÍCIO ===\nsem fim",
+            "skill = perícia",
+        )
+
+
+def test_salvar_glossario_cria_opcao_separada_sem_alterar_prompt_atual(app_fake):
+    app_fake.prompts_por_livro = {
+        "imagem": {"Livro RPG": "Prompt visual personalizado"},
+        "texto": {},
+    }
+    app_fake.prompt_imagem_atual = "Prompt atualmente aberto"
+    app_fake.txt_prompt = MagicMock()
+    nome_opcao = "Glossário para imagem do livro Livro RPG"
+
+    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+        app_fake._salvar_glossario_como_opcao("Livro RPG", "skill: perícia")
+
+    opcao = app_fake._obter_prompt_associado(nome_opcao, "imagem")
+    assert opcao.startswith("Prompt visual personalizado")
+    assert "skill: perícia" in opcao
+    assert app_fake._obter_prompt_associado("Livro RPG", "imagem") == "Prompt visual personalizado"
+    assert app_fake.prompt_imagem_atual == "Prompt atualmente aberto"
+    app_fake.txt_prompt.delete.assert_not_called()
+    app_fake.txt_prompt.insert.assert_not_called()
+
+    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+        app_fake._salvar_glossario_como_opcao("Livro RPG", "skill: habilidade")
+
+    opcao_atualizada = app_fake._obter_prompt_associado(nome_opcao, "imagem")
+    assert opcao_atualizada.count("=== GLOSSÁRIO DO LIVRO: INÍCIO ===") == 1
+    assert "skill: perícia" not in opcao_atualizada
+    assert "skill: habilidade" in opcao_atualizada
+    assert app_fake._obter_prompt_associado("Livro RPG", "imagem") == "Prompt visual personalizado"
+
+
+def test_salvar_glossario_usa_prompt_imagem_padrao_quando_livro_nao_tem_prompt(app_fake):
+    app_fake.prompts_por_livro = {"imagem": {}, "texto": {}}
+    nome_opcao = "Glossário para imagem do livro Livro Novo"
+
+    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+        app_fake._salvar_glossario_como_opcao("Livro Novo", "term: tradução")
+
+    opcao = app_fake._obter_prompt_associado(nome_opcao, "imagem")
+    assert opcao.startswith(PROMPT_IMAGEM_PADRAO)
+    assert "term: tradução" in opcao
+
+
+def test_selecionar_opcao_glossario_nao_associa_automaticamente_ao_livro(app_fake):
+    nome_opcao = "Glossário para imagem do livro Livro RPG"
+    app_fake.prompts_por_livro["imagem"][nome_opcao] = "Prompt visual com glossário"
+    app_fake.modo_atual = "imagem"
+    app_fake.txt_prompt = MagicMock()
+
+    app_fake._aplicar_prompt_salvo(nome_opcao)
+
+    assert app_fake.opcao_prompt_glossario_ativa is True
+    assert app_fake.prompt_imagem_atual == "Prompt visual com glossário"
+    assert app_fake._obter_prompt_associado("Livro RPG", "imagem") is None
+    app_fake.txt_prompt.insert.assert_called_with("1.0", "Prompt visual com glossário")
 
 
 # --- 4. Contadores e retomada ---
@@ -302,6 +522,7 @@ def test_salvar_prompt_atual_associa_ao_livro_selecionado(app_fake, tmp_path):
     app_fake.prompts_por_livro = {"imagem": {}, "texto": {}}
     app_fake.var_nome_pdf = MagicMock(get=MagicMock(return_value="Livro RPG.pdf"))
     app_fake.modo_atual = "imagem"
+    app_fake.opcao_prompt_glossario_ativa = True
     app_fake.txt_prompt = MagicMock()
     app_fake.txt_prompt.get.return_value = "Prompt personalizado"
 
@@ -310,6 +531,32 @@ def test_salvar_prompt_atual_associa_ao_livro_selecionado(app_fake, tmp_path):
 
     assert app_fake._obter_prompt_associado("Livro RPG", "imagem") == "Prompt personalizado"
     assert app_fake.arquivo_prompts.exists()
+    assert app_fake.opcao_prompt_glossario_ativa is False
+
+
+def test_salvar_ini_nao_transforma_opcao_de_glossario_em_prompt_padrao(app_fake, tmp_path):
+    app_fake.config_ini = configparser.ConfigParser()
+    app_fake.config_ini["CONFIG"] = {
+        "prompt_imagem": "Prompt padrão",
+        "prompt_texto": "Prompt de texto",
+    }
+    app_fake.var_nome_pdf = MagicMock(get=MagicMock(return_value="Livro RPG.pdf"))
+    app_fake.modo_atual = "imagem"
+    app_fake.opcao_prompt_glossario_ativa = True
+    app_fake.prompt_imagem_atual = "Opção de glossário selecionada"
+    app_fake.prompt_texto_atual = "Prompt de texto"
+    app_fake.txt_prompt = MagicMock()
+    app_fake.txt_prompt.get.return_value = "Opção de glossário selecionada"
+    app_fake.entry_lote = MagicMock(get=MagicMock(return_value="12"))
+    app_fake.entry_pausa = MagicMock(get=MagicMock(return_value="10"))
+    app_fake.entry_timeout = MagicMock(get=MagicMock(return_value="240"))
+    app_fake.entry_paginas = MagicMock(get=MagicMock(return_value="todas"))
+    app_fake.arquivo_ini = tmp_path / "tradutor_rpg_gui.ini"
+
+    app_fake._salvar_ini()
+
+    assert app_fake.config_ini["CONFIG"]["prompt_imagem"] == "Prompt padrão"
+    assert app_fake.prompt_imagem_atual == "Opção de glossário selecionada"
 
 
 def test_carregar_prompts_por_livro_rejeita_json_invalido(app_fake, tmp_path):

@@ -10,6 +10,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - **🖼️ Modo Imagem (PNG):** Envia cada página para edição no Gemini e salva a versão traduzida como `<pagina>_pt.png`. Mantém um prompt exclusivo para tradução visual e **ignora respostas puramente em texto** para garantir a geração da imagem.
   - **📝 Modo Texto (`.txt`):** Extrai o texto original e a tradução em PT-BR utilizando delimitadores (`=== ORIGINAL ===` / `=== TRADUCAO ===`), gravando de forma sincronizada nos arquivos `<livro>-org.txt` e `<livro>-ptbr.txt`. Mantém um prompt dedicado separado no `.ini`.
 - **Prompts salvos por livro:** Permite associar o prompt atual ao livro selecionado, com bibliotecas separadas para os modos Imagem e Texto. A associação é carregada automaticamente ao selecionar o PDF; um modal permite pesquisar prompts salvos pelo nome do livro.
+- **Interface redimensionável:** A janela pode ser ajustada ao espaço disponível, e o campo de prompt cresce junto com ela para facilitar a leitura e edição de instruções longas.
 - **Modo Página Dupla (Spread):** Opcional no modo imagem, envia a página par da esquerda e a página ímpar da direita juntas ao Gemini. A capa é processada isoladamente; os pares seguintes são agrupados como `(2, 3)`, `(4, 5)` e assim por diante, mantendo contexto, glossário e continuidade em dois turnos no mesmo chat.
 - **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
 - **Seleção Inteligente de Obras e Páginas:**
@@ -28,7 +29,9 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
 - **Reprocessamento Completo de PDF (`🔄 Reprocessar PDF`):**
   - Abre um modal dedicado (`JanelaReprocessarPDF`) para informar as dimensões alvo em pixels — já preenchido com **`1664 x 2352 px`** como padrão — e escolher a cor de preenchimento (`Branco` ou `Preto`).
   - Extrai todas as páginas do PDF selecionado em 200 DPI, aplica `ImageOps.pad` com filtro `LANCZOS` preservando a proporção, salva as imagens numeradas em `<pasta_do_pdf>/<nome>_<largura>x<altura>/` e remonta um novo arquivo A4 como `<nome>_reprocessado.pdf` (sem sobrescrever o PDF original).
-- **Reordenação e Sincronização de TXT (`🔃 Reordenar TXT`):** Ordena numericamente os blocos de páginas de `001` até o fim, remove duplicatas (mantendo a última versão), cria backup `.bak.txt` e sincroniza automaticamente o par `-org.txt` / `-ptbr.txt` preenchendo páginas ilustrativas faltantes.
+- **Funções de texto (`📝 Funções de texto`):**
+  - **Reorganizar páginas:** Ordena numericamente os blocos, remove duplicatas (mantendo a última versão), cria backup `.bak.txt` e sincroniza automaticamente o par `-org.txt` / `-ptbr.txt`, preenchendo páginas ilustrativas faltantes.
+  - **Criar/continuar Rosetta Stone:** Compara os textos pareados em inglês e PT-BR com o Gemini em lotes de até 20 páginas. O progresso é salvo por livro; **Parar** interrompe a análise e uma execução posterior pode continuar do próximo lote. Ao concluir, as sugestões aparecem em um modal editável e, após confirmação, são salvas como opção separada **“Glossário para imagem do livro <nome>”**. A opção reutiliza o prompt visual do livro como base ou, se não houver um, o padrão da aplicação; ela não altera o prompt atual. Escolha-a em **Buscar prompt** quando quiser usá-la.
 - **Automação Web com Sessão Persistente (`Playwright`):** Utiliza um perfil dedicado do Chromium (`./perfil_chrome_gemini`), mantendo o login da sua conta Google salvo entre sessões.
 - **Alertas Sonoros Nativos (Windows):** Emite avisos sonoros (`winsound`) quando aguarda login, ao concluir operações com sucesso (tradução, PDF A4, reprocessamento de PDF, reordenação de TXT) ou em caso de alerta/erro.
 - **Controle de Cadência, Timeout e Proteção contra Rate Limit:**
@@ -69,7 +72,7 @@ tradutor_rpg/
 2. Instale as dependências via `pip`:
 
 ```bash
-pip install customtkinter pymupdf pillow playwright
+  pip install customtkinter pymupdf pillow playwright
 ```
 
 3. Instale o navegador Chromium utilizado pelo Playwright:
@@ -103,7 +106,7 @@ python tradutor_rpg_gui.py
    - **📚 Traduzidos:** Abre a lista de obras concluídas com atalho para suas pastas.
    - **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), verifica as dimensões e ajusta automaticamente as imagens fora do tamanho informado no modal (padrão `1664 x 2352 px`), preservando os originais em `<pasta>_ajustados`.
    - **🔄 Reprocessar PDF:** Abre um modal para definir largura e altura (padrão `1664 x 2352 px`) e cor de preenchimento (`Branco` ou `Preto`), extrai o PDF selecionado, ajusta cada página com `ImageOps.pad` e remonta um novo arquivo `<nome>_reprocessado.pdf`.
-   - **🔃 Reordenar TXT:** Ordena numericamente, remove duplicatas e sincroniza o par `-org.txt` / `-ptbr.txt` (criando backup `.bak.txt`).
+   - **📝 Funções de texto:** Abre um modal para reorganizar as páginas dos arquivos TXT ou analisar a consistência dos termos com o Gemini. Revise as sugestões e salve a opção de glossário; selecione-a em **Buscar prompt** para usar, sem substituir o prompt atual.
 
 ---
 
