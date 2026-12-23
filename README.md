@@ -49,9 +49,16 @@ Todas as pastas e arquivos de controle são criados automaticamente no mesmo dir
 
 ```text
 tradutor_rpg/
-├── tradutor_rpg_gui.py          # Código-fonte principal (ou .exe compilado)
+├── tradutor_rpg_gui.py          # Inicialização, composição da GUI e ponto de entrada
+├── tradutor_rpg_constants.py    # Constantes compartilhadas entre os módulos
+├── tradutor_rpg_dialogs.py      # Janelas e diálogos da interface
+├── tradutor_rpg_environment.py  # Caminhos do app e configuração do ambiente Playwright
+├── tradutor_rpg_pdf.py          # Operações de PDF, imagens, páginas e arquivos TXT
+├── tradutor_rpg_prompts.py      # Configuração e prompts associados aos livros
+├── tradutor_rpg_translation.py  # Fluxo de tradução, Gemini e processamento de páginas
 ├── tradutor_rpg_gui.spec        # Especificação de empacotamento do PyInstaller
 ├── tradutor_rpg_gui.ini         # Arquivo de configurações persistentes
+├── prompts_por_livro.json       # Biblioteca de prompts associada aos livros (criada ao salvar)
 ├── tradutor_rpg_gui.log         # Histórico completo de execução com timestamps
 ├── test_tradutor_rpg_gui.py     # Suíte de testes unitários (pytest)
 ├── livro_pdf/                   # Coloque aqui o(s) PDF(s) a serem traduzidos
