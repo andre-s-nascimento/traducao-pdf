@@ -129,6 +129,12 @@ pyinstaller --clean tradutor_rpg_gui.spec
 
 O executável será gerado dentro da pasta `dist/tradutor_rpg_gui.exe`. Ele já está configurado para localizar automaticamente os navegadores do Playwright instalados em `%LOCALAPPDATA%\ms-playwright`.
 
+Para encerrar a instância desse executável e recompilar em um único passo no PowerShell, execute na raiz do projeto:
+
+```powershell
+.\recompilar.ps1
+```
+
 ---
 
 ## ⚙️ Exemplo de Configuração (`tradutor_rpg_gui.ini`)
