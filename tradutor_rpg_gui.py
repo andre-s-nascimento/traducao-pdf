@@ -2,6 +2,7 @@
 import base64
 import configparser
 import contextlib
+import json
 import os
 import random
 import re
@@ -166,6 +167,61 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
                 command=lambda p=pasta: self._abrir_no_explorador(p),
             ).pack(side="right", padx=12, pady=8)
 
+
+class JanelaSelecionarPrompt(ctk.CTkToplevel):
+    """Modal pesquisável para selecionar um prompt salvo pelo nome do livro."""
+
+    def __init__(self, parent, nomes_livros: list[str], callback_selecionar):
+        super().__init__(parent)
+        self.title("Selecionar prompt salvo")
+        self.geometry("460x480")
+        self.minsize(380, 320)
+        self.callback_selecionar = callback_selecionar
+        self.nomes_livros = nomes_livros
+
+        self.transient(parent)
+        self.grab_set()
+
+        ctk.CTkLabel(
+            self,
+            text="Pesquisar prompt pelo nome do livro:",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(fill="x", padx=16, pady=(16, 8))
+
+        self.entry_busca = ctk.CTkEntry(self, placeholder_text="Digite o nome do livro...")
+        self.entry_busca.pack(fill="x", padx=16, pady=(0, 10))
+        self.entry_busca.bind("<KeyRelease>", self._ao_pesquisar)
+
+        self.lista_livros = ctk.CTkScrollableFrame(self, label_text="Prompts salvos")
+        self.lista_livros.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        self._renderizar_lista(nomes_livros)
+
+    def _ao_pesquisar(self, _evento=None):
+        consulta = self.entry_busca.get().strip().casefold()
+        correspondencias = [nome for nome in self.nomes_livros if consulta in nome.casefold()]
+        self._renderizar_lista(correspondencias)
+
+    def _renderizar_lista(self, nomes_livros: list[str]):
+        for widget in self.lista_livros.winfo_children():
+            widget.destroy()
+
+        if not nomes_livros:
+            ctk.CTkLabel(self.lista_livros, text="Nenhum prompt encontrado.").pack(pady=18)
+            return
+
+        for nome_livro in nomes_livros:
+            ctk.CTkButton(
+                self.lista_livros,
+                text=nome_livro,
+                anchor="w",
+                command=lambda nome=nome_livro: self._selecionar(nome),
+            ).pack(fill="x", padx=5, pady=4)
+
+    def _selecionar(self, nome_livro: str):
+        self.destroy()
+        self.callback_selecionar(nome_livro)
+
+
 class JanelaReprocessarPDF(ctk.CTkToplevel):
     """Modal para informar dimensões alvo e cor de preenchimento das imagens."""
 
@@ -256,6 +312,7 @@ class TradutorRPGGui(ctk.CTk):
         self.diretorio_base = diretorio_base or DIRETORIO_BASE
         self.arquivo_ini = self.diretorio_base / "tradutor_rpg_gui.ini"
         self.arquivo_log = self.diretorio_base / "tradutor_rpg_gui.log"
+        self.arquivo_prompts = self.diretorio_base / "prompts_por_livro.json"
         self._lock_log = threading.Lock()
 
         self.title("Tradutor Visual de RPG - Gemini Automator")
@@ -263,6 +320,7 @@ class TradutorRPGGui(ctk.CTk):
         self.resizable(False, False)
 
         self.config_ini = self._carregar_ou_criar_ini()
+        self.prompts_por_livro = self._carregar_prompts_por_livro()
 
         self.pasta_pdf = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf"]).resolve()
         self.pasta_pdf_concluidos = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf_concluidos"]).resolve()
@@ -351,6 +409,144 @@ class TradutorRPGGui(ctk.CTk):
                 alterado = True
         return alterado
 
+    def _carregar_prompts_por_livro(self) -> dict[str, dict[str, str]]:
+        """Lê a biblioteca de prompts associada a livros, separada por modo."""
+        if not self.arquivo_prompts.exists():
+            return {"imagem": {}, "texto": {}}
+
+        try:
+            dados = json.loads(self.arquivo_prompts.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as erro:
+            raise ValueError(f"Não foi possível carregar '{self.arquivo_prompts.name}': {erro}") from erro
+
+        if not isinstance(dados, dict):
+            raise ValueError(f"O arquivo '{self.arquivo_prompts.name}' precisa conter um objeto JSON.")
+
+        resultado: dict[str, dict[str, str]] = {"imagem": {}, "texto": {}}
+        for modo in resultado:
+            prompts_modo = dados.get(modo, {})
+            if not isinstance(prompts_modo, dict) or any(
+                not isinstance(nome, str) or not isinstance(prompt, str)
+                for nome, prompt in prompts_modo.items()
+            ):
+                raise ValueError(f"A seção '{modo}' em '{self.arquivo_prompts.name}' está inválida.")
+            resultado[modo] = prompts_modo
+        return resultado
+
+    def _salvar_prompt_associado(self, nome_livro: str, modo: str, prompt: str):
+        """Persiste ou atualiza o prompt de um livro para um modo específico."""
+        if modo not in ("imagem", "texto"):
+            raise ValueError(f"Modo de operação inválido: {modo}")
+        if not nome_livro.strip() or not prompt.strip():
+            raise ValueError("O nome do livro e o prompt não podem ficar vazios.")
+
+        prompts_modo = self.prompts_por_livro.setdefault(modo, {})
+        chave_existente = next(
+            (nome for nome in prompts_modo if nome.casefold() == nome_livro.casefold()),
+            nome_livro.strip(),
+        )
+        prompts_modo[chave_existente] = prompt.strip()
+        self.arquivo_prompts.write_text(
+            json.dumps(self.prompts_por_livro, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def _obter_prompt_associado(self, nome_livro: str, modo: str) -> str | None:
+        """Localiza prompt associado sem diferenciar maiúsculas e minúsculas."""
+        if modo not in ("imagem", "texto"):
+            return None
+        return next(
+            (
+                prompt
+                for nome, prompt in self.prompts_por_livro.get(modo, {}).items()
+                if nome.casefold() == nome_livro.casefold()
+            ),
+            None,
+        )
+
+    def _listar_livros_com_prompts(self, modo: str, consulta: str = "") -> list[str]:
+        """Lista livros com prompt salvo no modo atual, filtrando pelo nome."""
+        busca = consulta.strip().casefold()
+        return sorted(
+            (
+                nome
+                for nome in self.prompts_por_livro.get(modo, {})
+                if busca in nome.casefold()
+            ),
+            key=str.casefold,
+        )
+
+    def _nome_livro_selecionado(self) -> str:
+        variavel_nome = self.__dict__.get("var_nome_pdf")
+        nome_pdf = variavel_nome.get().strip() if variavel_nome is not None else ""
+        return Path(nome_pdf).stem if nome_pdf.lower().endswith(".pdf") else ""
+
+    def _carregar_prompt_para_livro(self, nome_pdf: str):
+        """Exibe o prompt salvo para o livro selecionado ou restaura o padrão do modo."""
+        caixa_prompt = self.__dict__.get("txt_prompt")
+        if caixa_prompt is None or not nome_pdf.lower().endswith(".pdf"):
+            return
+
+        nome_livro = Path(nome_pdf).stem
+        chave_prompt = f"prompt_{self.modo_atual}"
+        prompt = self._obter_prompt_associado(nome_livro, self.modo_atual)
+        if prompt is None:
+            prompt = self.config_ini["CONFIG"].get(
+                chave_prompt,
+                self.prompt_texto_atual if self.modo_atual == "texto" else self.prompt_imagem_atual,
+            )
+
+        if self.modo_atual == "texto":
+            self.prompt_texto_atual = prompt
+        else:
+            self.prompt_imagem_atual = prompt
+        caixa_prompt.delete("1.0", "end")
+        caixa_prompt.insert("1.0", prompt)
+
+    def _salvar_prompt_do_livro_atual(self):
+        nome_livro = self._nome_livro_selecionado()
+        if not nome_livro:
+            messagebox.showwarning("Livro não selecionado", "Selecione um PDF antes de associar um prompt.")
+            return
+
+        self._sincronizar_prompt_em_memoria()
+        prompt = self.prompt_texto_atual if self.modo_atual == "texto" else self.prompt_imagem_atual
+        if not prompt.strip():
+            messagebox.showwarning("Prompt vazio", "Escreva um prompt antes de associá-lo ao livro.")
+            return
+
+        try:
+            self._salvar_prompt_associado(nome_livro, self.modo_atual, prompt)
+        except OSError as erro:
+            messagebox.showerror("Erro ao salvar prompt", str(erro))
+            return
+
+        messagebox.showinfo(
+            "Prompt associado",
+            f"Prompt do modo {self.modo_atual} salvo para o livro:\n{nome_livro}",
+        )
+
+    def _abrir_seletor_prompts(self):
+        nomes_livros = self._listar_livros_com_prompts(self.modo_atual)
+        if not nomes_livros:
+            messagebox.showinfo("Nenhum prompt salvo", f"Não há prompts salvos para o modo {self.modo_atual}.")
+            return
+        JanelaSelecionarPrompt(self, nomes_livros, self._aplicar_prompt_salvo)
+
+    def _aplicar_prompt_salvo(self, nome_livro: str):
+        prompt = self._obter_prompt_associado(nome_livro, self.modo_atual)
+        if prompt is None:
+            messagebox.showwarning("Prompt não encontrado", f"Não há prompt salvo para '{nome_livro}'.")
+            return
+
+        self._sincronizar_prompt_em_memoria()
+        if self.modo_atual == "texto":
+            self.prompt_texto_atual = prompt
+        else:
+            self.prompt_imagem_atual = prompt
+        self.txt_prompt.delete("1.0", "end")
+        self.txt_prompt.insert("1.0", prompt)
+
     def _sincronizar_prompt_em_memoria(self):
         """Salva na memória o conteúdo atual da caixa de texto antes de alternar ou gravar o .ini."""
         texto_caixa = self.txt_prompt.get("1.0", "end").strip()
@@ -366,8 +562,11 @@ class TradutorRPGGui(ctk.CTk):
         self.config_ini["CONFIG"]["timeout_segundos"] = self.entry_timeout.get().strip() or "240"
         self.config_ini["CONFIG"]["paginas"] = self.entry_paginas.get().strip() or "todas"
         self.config_ini["CONFIG"]["modo_operacao"] = self.modo_atual
-        self.config_ini["CONFIG"]["prompt_imagem"] = self.prompt_imagem_atual
-        self.config_ini["CONFIG"]["prompt_texto"] = self.prompt_texto_atual
+        nome_livro = self._nome_livro_selecionado()
+        if not self._obter_prompt_associado(nome_livro, "imagem"):
+            self.config_ini["CONFIG"]["prompt_imagem"] = self.prompt_imagem_atual
+        if not self._obter_prompt_associado(nome_livro, "texto"):
+            self.config_ini["CONFIG"]["prompt_texto"] = self.prompt_texto_atual
         with open(self.arquivo_ini, "w", encoding="utf-8") as f:
             self.config_ini.write(f)
 
@@ -394,6 +593,9 @@ class TradutorRPGGui(ctk.CTk):
 
         self.txt_prompt.delete("1.0", "end")
         self.txt_prompt.insert("1.0", prompt_exibir)
+        variavel_nome = self.__dict__.get("var_nome_pdf")
+        if variavel_nome is not None:
+            self._carregar_prompt_para_livro(variavel_nome.get())
         self._salvar_ini()
 
     def _construir_interface(self):
@@ -536,7 +738,7 @@ class TradutorRPGGui(ctk.CTk):
             else "Prompt de Tradução Visual (Imagem):"
         )
         self.lbl_titulo_prompt = ctk.CTkLabel(frame_config, text=titulo_prompt_inicial)
-        self.lbl_titulo_prompt.grid(row=3, column=0, columnspan=6, padx=10, pady=(4, 0), sticky="w")
+        self.lbl_titulo_prompt.grid(row=3, column=0, columnspan=4, padx=10, pady=(4, 0), sticky="w")
 
         self.txt_prompt = ctk.CTkTextbox(frame_config, height=95, width=715)
         self.txt_prompt.insert(
@@ -544,6 +746,19 @@ class TradutorRPGGui(ctk.CTk):
             self.prompt_texto_atual if self.modo_atual == "texto" else self.prompt_imagem_atual,
         )
         self.txt_prompt.grid(row=4, column=0, columnspan=6, padx=10, pady=(5, 10))
+
+        ctk.CTkButton(
+            frame_config,
+            text="💾 Associar prompt",
+            width=120,
+            command=self._salvar_prompt_do_livro_atual,
+        ).grid(row=3, column=4, padx=5, pady=(4, 0), sticky="e")
+        ctk.CTkButton(
+            frame_config,
+            text="🔎 Buscar prompt",
+            width=120,
+            command=self._abrir_seletor_prompts,
+        ).grid(row=3, column=5, padx=(5, 10), pady=(4, 0), sticky="e")
 
         frame_botoes = ctk.CTkFrame(self, fg_color="transparent")
         frame_botoes.pack(fill="x", padx=20, pady=8)
@@ -998,6 +1213,7 @@ class TradutorRPGGui(ctk.CTk):
 
     def _ao_selecionar_pdf_dropdown(self, nome_selecionado: str):
         self._atualizar_contagem_paginas_pdf(nome_selecionado)
+        self._carregar_prompt_para_livro(nome_selecionado)
 
     def _interpretar_selecao_paginas(self, texto_selecao: str, total_paginas: int) -> list[int]:
         """Converte 'todas', '5' ou '5-23' (inclusive combinações como '1, 5-23') em índices 1-based ordenados."""
@@ -1058,6 +1274,7 @@ class TradutorRPGGui(ctk.CTk):
             nome_unico = self.pdfs_disponiveis[0].name
             self.var_nome_pdf.set(nome_unico)
             self._atualizar_contagem_paginas_pdf(nome_unico)
+            self._carregar_prompt_para_livro(nome_unico)
             self.btn_iniciar.configure(state="normal")
             self.lbl_status.configure(text=f"Pronto para iniciar ({self.total_paginas_pdf_atual} páginas detectadas).")
             self.log(f"PDF detectado em '{self.pasta_pdf.name}': {nome_unico} ({self.total_paginas_pdf_atual} páginas)")
@@ -1069,6 +1286,7 @@ class TradutorRPGGui(ctk.CTk):
                 self.var_nome_pdf.set(nomes[0])
             self.dropdown_pdf.grid(row=0, column=1, padx=5, pady=(10, 4))
             self._atualizar_contagem_paginas_pdf(self.var_nome_pdf.get())
+            self._carregar_prompt_para_livro(self.var_nome_pdf.get())
             self.btn_iniciar.configure(state="normal")
             self.lbl_status.configure(text=f"{qtd} PDFs encontrados. Escolha 1 no menu acima para iniciar.")
             self.log(f"{qtd} PDFs encontrados em '{self.pasta_pdf.name}'. Selecione qual deseja processar no dropdown.")
@@ -1091,6 +1309,7 @@ class TradutorRPGGui(ctk.CTk):
             self._verificar_pdf_na_pasta()
             self.var_nome_pdf.set(origem.name)
             self._atualizar_contagem_paginas_pdf(origem.name)
+            self._carregar_prompt_para_livro(origem.name)
         except OSError as e:
             self.log(f"[ERRO] Não foi possível copiar o PDF: {e}")
 

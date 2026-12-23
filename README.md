@@ -9,6 +9,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
 - **Dois Modos de Operação (Switch na Interface):**
   - **🖼️ Modo Imagem (PNG):** Envia cada página para edição no Gemini e salva a versão traduzida como `<pagina>_pt.png`. Mantém um prompt exclusivo para tradução visual e **ignora respostas puramente em texto** para garantir a geração da imagem.
   - **📝 Modo Texto (`.txt`):** Extrai o texto original e a tradução em PT-BR utilizando delimitadores (`=== ORIGINAL ===` / `=== TRADUCAO ===`), gravando de forma sincronizada nos arquivos `<livro>-org.txt` e `<livro>-ptbr.txt`. Mantém um prompt dedicado separado no `.ini`.
+- **Prompts salvos por livro:** Permite associar o prompt atual ao livro selecionado, com bibliotecas separadas para os modos Imagem e Texto. A associação é carregada automaticamente ao selecionar o PDF; um modal permite pesquisar prompts salvos pelo nome do livro.
 - **Modo Página Dupla (Spread):** Opcional no modo imagem, envia a página par da esquerda e a página ímpar da direita juntas ao Gemini. A capa é processada isoladamente; os pares seguintes são agrupados como `(2, 3)`, `(4, 5)` e assim por diante, mantendo contexto, glossário e continuidade em dois turnos no mesmo chat.
 - **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
 - **Seleção Inteligente de Obras e Páginas:**
@@ -38,6 +39,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - Ao concluir 100% de um livro no modo ativo, move automaticamente as imagens `_pt` e arquivos `.txt` para `./obra_traduzida/<Nome do Livro> (traduzido)` e transfere o PDF original para `./livros_traduzidos_pdf`.
   - Inclui o modal **📚 Traduzidos**, listando todas as obras concluídas, contagem de imagens, indicação de arquivos `.txt` e botão para abrir a pasta no Explorador de Arquivos.
 - **Configuração Persistente (`.ini`):** Salva diretórios, modo de operação, tamanho de lote, pausa, timeout, filtro de páginas e ambos os prompts em `tradutor_rpg_gui.ini`.
+- **Biblioteca de Prompts por Livro (`prompts_por_livro.json`):** Persiste as associações entre nome do livro, modo de operação e texto do prompt, sem alterar o arquivo `.ini`.
 
 ---
 
@@ -93,7 +95,7 @@ python tradutor_rpg_gui.py
    - **Desligado:** Tradução Visual (gera imagens `_pt.png`).
    - **Ligado:** Extração em Texto (gera `-org.txt` e `-ptbr.txt`).
 3. No modo imagem, ative opcionalmente **Página Dupla (Spread)** para processar pares de páginas abertas lado a lado. Com o filtro parcial, a capa continua isolada e apenas as páginas selecionadas são agrupadas em pares.
-4. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo.
+4. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo. Use **💾 Associar prompt** para salvar esse prompt para o livro selecionado ou **🔎 Buscar prompt** para localizar e carregar um prompt salvo pelo nome do livro.
 5. Clique em **▶ Iniciar**.
 6. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login** na interface.
 7. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
@@ -107,7 +109,7 @@ python tradutor_rpg_gui.py
 
 ## 🧪 Testes Automatizados
 
-O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota e configuração `.ini`.
+O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota, configuração `.ini` e salvamento/carregamento/pesquisa dos prompts por livro.
 
 ```bash
 pip install pytest pytest-cov

@@ -23,6 +23,8 @@ def app_fake(tmp_path: Path):
     app.pasta_entrada = tmp_path / "obra_original"
     app.pasta_saida = tmp_path / "obra_traduzida"
     app.perfil_chrome = tmp_path / "perfil_chrome_gemini"
+    app.arquivo_prompts = tmp_path / "prompts_por_livro.json"
+    app.prompts_por_livro = {"imagem": {}, "texto": {}}
 
     for p in (
         app.pasta_pdf,
@@ -255,6 +257,69 @@ def test_tratar_erro_pagina_para_apos_max_falhas(app_fake):
         assert app_fake.rodando is False
 
 # --- 9. Configuração .ini e troca de prompts ---
+def test_salvar_carregar_e_pesquisar_prompts_por_livro(app_fake, tmp_path):
+    app_fake.arquivo_prompts = tmp_path / "prompts_por_livro.json"
+    app_fake.prompts_por_livro = {"imagem": {}, "texto": {}}
+
+    app_fake._salvar_prompt_associado("Livro Um", "imagem", "Prompt visual")
+    app_fake._salvar_prompt_associado("Livro Um", "texto", "Prompt textual")
+    app_fake._salvar_prompt_associado("livro um", "imagem", "Prompt visual atualizado")
+    app_fake._salvar_prompt_associado("Livro Dois", "imagem", "Outro prompt")
+
+    assert app_fake._obter_prompt_associado("LIVRO UM", "imagem") == "Prompt visual atualizado"
+    assert app_fake._obter_prompt_associado("Livro Um", "texto") == "Prompt textual"
+    assert app_fake._listar_livros_com_prompts("imagem", "dois") == ["Livro Dois"]
+
+    app_recarregado = TradutorRPGGui.__new__(TradutorRPGGui)
+    app_recarregado.arquivo_prompts = app_fake.arquivo_prompts
+    app_recarregado.prompts_por_livro = app_recarregado._carregar_prompts_por_livro()
+    assert app_recarregado._obter_prompt_associado("Livro Um", "imagem") == "Prompt visual atualizado"
+    assert app_recarregado._obter_prompt_associado("Livro Um", "texto") == "Prompt textual"
+
+
+def test_carregar_prompt_do_livro_ou_prompt_padrao(app_fake):
+    app_fake.config_ini = configparser.ConfigParser()
+    app_fake.config_ini["CONFIG"] = {
+        "prompt_imagem": "Prompt padrão",
+        "prompt_texto": "Prompt texto padrão",
+    }
+    app_fake.prompts_por_livro = {"imagem": {"Livro": "Prompt do livro"}, "texto": {}}
+    app_fake.modo_atual = "imagem"
+    app_fake.prompt_imagem_atual = "Prompt padrão"
+    app_fake.txt_prompt = MagicMock()
+
+    app_fake._carregar_prompt_para_livro("Livro.pdf")
+    assert app_fake.prompt_imagem_atual == "Prompt do livro"
+    app_fake.txt_prompt.insert.assert_called_with("1.0", "Prompt do livro")
+
+    app_fake._carregar_prompt_para_livro("Outro.pdf")
+    assert app_fake.prompt_imagem_atual == "Prompt padrão"
+    app_fake.txt_prompt.insert.assert_called_with("1.0", "Prompt padrão")
+
+
+def test_salvar_prompt_atual_associa_ao_livro_selecionado(app_fake, tmp_path):
+    app_fake.arquivo_prompts = tmp_path / "prompts_por_livro.json"
+    app_fake.prompts_por_livro = {"imagem": {}, "texto": {}}
+    app_fake.var_nome_pdf = MagicMock(get=MagicMock(return_value="Livro RPG.pdf"))
+    app_fake.modo_atual = "imagem"
+    app_fake.txt_prompt = MagicMock()
+    app_fake.txt_prompt.get.return_value = "Prompt personalizado"
+
+    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+        app_fake._salvar_prompt_do_livro_atual()
+
+    assert app_fake._obter_prompt_associado("Livro RPG", "imagem") == "Prompt personalizado"
+    assert app_fake.arquivo_prompts.exists()
+
+
+def test_carregar_prompts_por_livro_rejeita_json_invalido(app_fake, tmp_path):
+    app_fake.arquivo_prompts = tmp_path / "prompts_por_livro.json"
+    app_fake.arquivo_prompts.write_text("{ inválido", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Não foi possível carregar"):
+        app_fake._carregar_prompts_por_livro()
+
+
 def test_carregar_e_salvar_ini(app_fake, tmp_path):
     app_fake.arquivo_ini = tmp_path / "tradutor_rpg_gui.ini"
     config = app_fake._carregar_ou_criar_ini()
