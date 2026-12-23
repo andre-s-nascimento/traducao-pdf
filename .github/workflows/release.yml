@@ -1,0 +1,199 @@
+name: Build and release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Calculate version and update changelog
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha ao atualizar main e as tags."
+          }
+          git checkout -B main origin/main
+          $head = (git rev-parse origin/main).Trim()
+          $latestTag = (git tag --list "v[0-9]*" --sort=-version:refname | Select-Object -First 1)
+          $latestTag = "$latestTag".Trim()
+
+          if (-not $latestTag) {
+            $releaseVersion = (python -c "from version import __version__; print(__version__)").Trim()
+            $bump = "baseline"
+          }
+          else {
+            $unreleasedCount = [int](git rev-list --count "$latestTag..$head")
+            if ($unreleasedCount -eq 0) {
+              $exactTag = git describe --tags --exact-match $head 2>$null
+              if (-not $exactTag) {
+                "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+                exit 0
+              }
+              $exactTag = "$exactTag".Trim()
+              $releaseAssets = gh release view $exactTag --json assets --jq '.assets[].name' 2>$null
+              $tagVersion = $exactTag -replace '^v', ''
+              $portableAsset = "tradutor-rpg-v$tagVersion-portable.zip"
+              $installerAsset = "tradutor-rpg-setup-v$tagVersion.exe"
+              if (
+                $LASTEXITCODE -eq 0 -and
+                $releaseAssets -contains $portableAsset -and
+                $releaseAssets -contains $installerAsset
+              ) {
+                "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+                exit 0
+              }
+              $releaseVersion = $tagVersion
+              $bump = "retry"
+            }
+            else {
+              $releaseInfo = python scripts\release_version.py --base $latestTag --head $head
+              if ($LASTEXITCODE -ne 0) {
+                throw "Falha ao calcular a versão."
+              }
+              $releaseVersion = ($releaseInfo | Where-Object { $_ -like "version=*" }) -replace "^version=", ""
+              $bump = ($releaseInfo | Where-Object { $_ -like "bump=*" }) -replace "^bump=", ""
+            }
+          }
+
+          "head=$head" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$releaseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "bump=$bump" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install dependencies
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Run tests
+        if: steps.version.outputs.skip != 'true'
+        run: python -m pytest -q
+
+      - name: Build portable and installer packages
+        if: steps.version.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $portablePath = Join-Path $PWD "dist\portable"
+          New-Item -ItemType Directory -Force -Path $portablePath | Out-Null
+
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $portablePath "ms-playwright"
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha ao baixar o Chromium do Playwright."
+          }
+
+          python -m PyInstaller --clean --noconfirm --distpath "dist\pyinstaller" tradutor_rpg_gui.spec
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha ao empacotar o executável."
+          }
+          Copy-Item "dist\pyinstaller\tradutor_rpg_gui.exe" $portablePath
+          Copy-Item "README.md" $portablePath
+
+          $chromium = Get-ChildItem (Join-Path $portablePath "ms-playwright") -Directory |
+            Where-Object { $_.Name -like "chromium-*" } |
+            Select-Object -First 1
+          if (-not $chromium) {
+            throw "O pacote do Chromium não foi encontrado no bundle portátil."
+          }
+
+          Compress-Archive -Path (Join-Path $portablePath "*") `
+            -DestinationPath "dist\tradutor-rpg-v$env:RELEASE_VERSION-portable.zip" `
+            -CompressionLevel Optimal
+
+          choco install innosetup --no-progress -y
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Não foi possível localizar o compilador Inno Setup (ISCC.exe)."
+          }
+          & $iscc "/DAppVersion=$env:RELEASE_VERSION" "installer.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha ao criar o instalador."
+          }
+
+      - name: Commit version, tag, and publish release
+        if: steps.version.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_BUMP: ${{ steps.version.outputs.bump }}
+          RELEASE_HEAD: ${{ steps.version.outputs.head }}
+        run: |
+          if ($env:RELEASE_BUMP -eq "baseline") {
+            git tag "v$env:RELEASE_VERSION" $env:RELEASE_HEAD
+            if ($LASTEXITCODE -ne 0) {
+              throw "Falha ao criar a tag inicial."
+            }
+          }
+          elseif ($env:RELEASE_BUMP -ne "retry") {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add version.py README.md
+            git commit -m "chore(release): v$env:RELEASE_VERSION"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Falha ao criar o commit de release."
+            }
+            git tag "v$env:RELEASE_VERSION"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Falha ao criar a tag do release."
+            }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) {
+              throw "Falha ao enviar o commit de release para main."
+            }
+          }
+          if ($env:RELEASE_BUMP -ne "retry") {
+            git push origin "v$env:RELEASE_VERSION"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Falha ao enviar a tag do release."
+            }
+          }
+
+          $tag = "v$env:RELEASE_VERSION"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag `
+              "dist\tradutor-rpg-v$env:RELEASE_VERSION-portable.zip" `
+              "dist\installer\tradutor-rpg-setup-v$env:RELEASE_VERSION.exe" `
+              --clobber
+          }
+          else {
+            gh release create $tag `
+              "dist\tradutor-rpg-v$env:RELEASE_VERSION-portable.zip" `
+              "dist\installer\tradutor-rpg-setup-v$env:RELEASE_VERSION.exe" `
+              --title "Tradutor Visual de RPG v$env:RELEASE_VERSION" `
+              --generate-notes
+          }

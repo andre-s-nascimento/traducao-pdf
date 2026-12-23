@@ -18,13 +18,31 @@ from tkinter import filedialog, messagebox
 
 from PIL import Image, ImageOps
 
+from version import __version__
+
 try:
     import winsound
 except ImportError:
     winsound = None
 
-# Garante que o .exe encontre os navegadores instalados no Windows em vez de procurar na pasta temporária _MEI
-os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path.home() / "AppData" / "Local" / "ms-playwright")
+if getattr(sys, "frozen", False):
+    DIRETORIO_BASE = Path(sys.executable).resolve().parent
+else:
+    DIRETORIO_BASE = Path(__file__).resolve().parent
+
+
+def _determinar_caminho_navegadores(
+    diretorio_base: Path, caminho_padrao: Path
+) -> Path:
+    caminho_portatil = diretorio_base / "ms-playwright"
+    return caminho_portatil if caminho_portatil.is_dir() else caminho_padrao
+
+
+os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(
+    _determinar_caminho_navegadores(
+        DIRETORIO_BASE, Path.home() / "AppData" / "Local" / "ms-playwright"
+    )
+)
 
 import customtkinter as ctk
 import pymupdf as fitz  # PyMuPDF
@@ -34,12 +52,6 @@ from playwright.sync_api import sync_playwright
 # Configuração visual do CustomTkinter
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
-
-# Determina o diretório base onde o .exe ou o .py está rodando
-if getattr(sys, "frozen", False):
-    DIRETORIO_BASE = Path(sys.executable).resolve().parent
-else:
-    DIRETORIO_BASE = Path(__file__).resolve().parent
 
 ARQUIVO_INI = DIRETORIO_BASE / "tradutor_rpg_gui.ini"
 
@@ -412,7 +424,7 @@ class TradutorRPGGui(ctk.CTk):
         self.arquivo_progresso_glossario = self.diretorio_base / "progresso_glossario.json"
         self._lock_log = threading.Lock()
 
-        self.title("Tradutor Visual de RPG - Gemini Automator")
+        self.title(f"Tradutor Visual de RPG - Gemini Automator v{__version__}")
         self.geometry("1024x900")
         self.minsize(880, 760)
         self.resizable(True, True)

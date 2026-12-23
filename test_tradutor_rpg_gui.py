@@ -11,6 +11,7 @@ from tradutor_rpg_gui import (
     SUFIXO_TXT_ORIGINAL,
     SUFIXO_TXT_PTBR,
     TradutorRPGGui,
+    _determinar_caminho_navegadores,
 )
 
 
@@ -61,6 +62,20 @@ def _criar_imagem(caminho: Path, cor=(255, 255, 255), largura=100, altura=140):
     pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, largura, altura), False)
     pix.set_rect(pix.irect, cor)
     pix.save(str(caminho))
+
+
+def test_usa_chromium_incluido_no_diretorio_portatil(tmp_path: Path):
+    caminho_padrao = tmp_path / "perfil" / "ms-playwright"
+    caminho_portatil = tmp_path / "app" / "ms-playwright"
+    caminho_portatil.mkdir(parents=True)
+
+    assert _determinar_caminho_navegadores(caminho_portatil.parent, caminho_padrao) == caminho_portatil
+
+
+def test_usa_chromium_instalado_no_perfil_quando_nao_ha_bundle(tmp_path: Path):
+    caminho_padrao = tmp_path / "perfil" / "ms-playwright"
+
+    assert _determinar_caminho_navegadores(tmp_path / "app", caminho_padrao) == caminho_padrao
 
 
 # --- 1. Seleção de páginas ---

@@ -53,9 +53,11 @@ Todas as pastas e arquivos de controle são criados automaticamente no mesmo dir
 ```text
 tradutor_rpg/
 ├── tradutor_rpg_gui.py          # Código-fonte principal (ou .exe compilado)
+├── version.py                   # Versão SemVer exibida no aplicativo
 ├── tradutor_rpg_gui.spec        # Especificação de empacotamento do PyInstaller
 ├── tradutor_rpg_gui.ini         # Arquivo de configurações persistentes
 ├── tradutor_rpg_gui.log         # Histórico completo de execução com timestamps
+├── ms-playwright/               # Chromium incluído nos pacotes de release
 ├── test_tradutor_rpg_gui.py     # Suíte de testes unitários (pytest)
 ├── livro_pdf/                   # Coloque aqui o(s) PDF(s) a serem traduzidos
 ├── livros_traduzidos_pdf/       # PDFs originais movidos após 100% de conclusão
@@ -72,10 +74,10 @@ tradutor_rpg/
 2. Instale as dependências via `pip`:
 
 ```bash
-  pip install customtkinter pymupdf pillow playwright
+pip install -r requirements.txt
 ```
 
-3. Instale o navegador Chromium utilizado pelo Playwright:
+1. Instale o navegador Chromium utilizado pelo Playwright:
 
 ```bash
 playwright install chromium
@@ -112,7 +114,7 @@ python tradutor_rpg_gui.py
 
 ## 🧪 Testes Automatizados
 
-O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota, configuração `.ini` e salvamento/carregamento/pesquisa dos prompts por livro.
+O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota, configuração `.ini`, prompts por livro, localização do Chromium portátil e regras de versionamento/changelog.
 
 ```bash
 pip install pytest pytest-cov
@@ -130,13 +132,28 @@ pip install pyinstaller
 pyinstaller --clean tradutor_rpg_gui.spec
 ```
 
-O executável será gerado dentro da pasta `dist/tradutor_rpg_gui.exe`. Ele já está configurado para localizar automaticamente os navegadores do Playwright instalados em `%LOCALAPPDATA%\ms-playwright`.
+O executável será gerado dentro da pasta `dist/tradutor_rpg_gui.exe`. Ele procura primeiro um Chromium na pasta `ms-playwright` ao lado do executável e, se não encontrar, usa os navegadores instalados em `%LOCALAPPDATA%\ms-playwright`.
 
 Para encerrar a instância desse executável e recompilar em um único passo no PowerShell, execute na raiz do projeto:
 
 ```powershell
 .\recompilar.ps1
 ```
+
+---
+
+## 📥 Versões e Releases
+
+**Versão atual:** `1.0.0`
+
+Cada push para `main` executa os testes, prepara os pacotes Windows e publica um GitHub Release:
+
+- **Portátil (`.zip`):** executável e Chromium prontos para extrair e executar.
+- **Instalador (`.exe`):** instala o aplicativo e o Chromium, com atalho no menu Iniciar e opção de atalho na área de trabalho. A instalação é por usuário e não exige permissões de administrador.
+
+A primeira execução publica o baseline `1.0.0`. Depois, a versão segue SemVer e as mensagens dos commits: `feat:` aumenta a versão minor; `fix:` e outros commits aumentam patch; `!` no cabeçalho ou `BREAKING CHANGE:` aumenta major. A Action atualiza a versão exibida no aplicativo, esta seção e o changelog abaixo.
+
+O repositório precisa permitir que GitHub Actions escreva conteúdo (`contents: write`); regras de proteção de `main` também devem permitir o commit automático da versão.
 
 ---
 
@@ -166,3 +183,12 @@ prompt_texto = Extraia todo o texto desta página anexada na língua original e 
     [cole aqui o texto traduzido para o português do Brasil]
     === FIM_TRADUCAO ===
 ```
+
+## Changelog
+
+<!-- RELEASE_CHANGELOG:START -->
+
+### 1.0.0 — Baseline
+
+- Versão inicial do sistema de releases.
+<!-- RELEASE_CHANGELOG:END -->
