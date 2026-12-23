@@ -23,9 +23,12 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - Permite selecionar qualquer pasta de imagens e pergunta se você deseja **ajustar as imagens para `1664 x 2352 px`** antes de converter (`ImageOps.pad` com filtro `LANCZOS` e fundo branco, preservando a proporção sem distorcer a arte).
   - Ao escolher **Sim**, salva cópias ajustadas em uma subpasta `<pasta>_ajustados` (preservando os originais) e gera o PDF A4 a partir delas; ao escolher **Não**, gera o PDF A4 direto das imagens originais.
   - Redimensiona o resultado final para o formato exato A4 em 200 DPI (`1654x2339 px`) e grava `<Nome>_A4.pdf` em ordem natural (sem bordas).
+- **Reprocessamento Completo de PDF (`🔄 Reprocessar PDF`):**
+  - Abre um modal dedicado (`JanelaReprocessarPDF`) para informar as dimensões alvo em pixels — já preenchido com **`1664 x 2352 px`** como padrão — e escolher a cor de preenchimento (`Branco` ou `Preto`).
+  - Extrai todas as páginas do PDF selecionado em 200 DPI, aplica `ImageOps.pad` com filtro `LANCZOS` preservando a proporção, salva as imagens numeradas em `<pasta_do_pdf>/<nome>_<largura>x<altura>/` e remonta um novo arquivo A4 como `<nome>_reprocessado.pdf` (sem sobrescrever o PDF original).
 - **Reordenação e Sincronização de TXT (`🔃 Reordenar TXT`):** Ordena numericamente os blocos de páginas de `001` até o fim, remove duplicatas (mantendo a última versão), cria backup `.bak.txt` e sincroniza automaticamente o par `-org.txt` / `-ptbr.txt` preenchendo páginas ilustrativas faltantes.
 - **Automação Web com Sessão Persistente (`Playwright`):** Utiliza um perfil dedicado do Chromium (`./perfil_chrome_gemini`), mantendo o login da sua conta Google salvo entre sessões.
-- **Alertas Sonoros Nativos (Windows):** Emite avisos sonoros (`winsound`) quando aguarda login, ao concluir operações com sucesso (tradução, PDF A4, reordenação de TXT) ou em caso de alerta/erro.
+- **Alertas Sonoros Nativos (Windows):** Emite avisos sonoros (`winsound`) quando aguarda login, ao concluir operações com sucesso (tradução, PDF A4, reprocessamento de PDF, reordenação de TXT) ou em caso de alerta/erro.
 - **Controle de Cadência, Timeout e Proteção contra Rate Limit:**
   - Aplica intervalos aleatórios entre páginas (20s a 35s), pausas programadas entre lotes e timeout configurável por página.
   - Monitora avisos de limite diário do Gemini e falhas/timeouts consecutivos, interrompendo a execução com segurança para retomada posterior sem perda de progresso.
@@ -53,7 +56,6 @@ tradutor_rpg/
 ├── obra_original/               # Páginas extraídas do PDF em JPG (200 DPI)
 ├── obra_traduzida/              # Imagens _pt.png, arquivos .txt e subpastas "<Livro> (traduzido)"
 └── perfil_chrome_gemini/        # Dados de sessão e cookies do navegador
-
 ```
 
 ---
@@ -65,14 +67,12 @@ tradutor_rpg/
 
 ```bash
 pip install customtkinter pymupdf pillow playwright
-
 ```
 
-1. Instale o navegador Chromium utilizado pelo Playwright:
+3. Instale o navegador Chromium utilizado pelo Playwright:
 
 ```bash
 playwright install chromium
-
 ```
 
 ---
@@ -83,26 +83,23 @@ playwright install chromium
 
 ```bash
 python tradutor_rpg_gui.py
-
 ```
 
 ### Fluxo de Operação
 
 1. Clique em **Selecionar PDF...** (ou coloque um arquivo `.pdf` manualmente dentro da pasta `./livro_pdf`). Caso haja mais de um arquivo na pasta, escolha qual deseja processar no menu suspenso.
 2. Selecione o modo desejado no switch **Modo Texto (.txt)**:
-
-- **Desligado:** Tradução Visual (gera imagens `_pt.png`).
-- **Ligado:** Extração em Texto (gera `-org.txt` e `-ptbr.txt`).
-
-1. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo.
-2. Clique em **▶ Iniciar**.
-3. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login** na interface.
-4. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
-5. Utilize os botões utilitários a qualquer momento:
-
-- **📚 Traduzidos:** Abre a lista de obras concluídas com atalho para suas pastas.
-- **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), com opção de ajustar previamente os PNGs para `1664 x 2352 px` mantendo a proporção em `<pasta>_ajustados`.
-- **🔃 Reordenar TXT:** Ordena numericamente, remove duplicatas e sincroniza o par `-org.txt` / `-ptbr.txt` (criando backup `.bak.txt`).
+   - **Desligado:** Tradução Visual (gera imagens `_pt.png`).
+   - **Ligado:** Extração em Texto (gera `-org.txt` e `-ptbr.txt`).
+3. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo.
+4. Clique em **▶ Iniciar**.
+5. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login** na interface.
+6. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
+7. Utilize os botões utilitários a qualquer momento:
+   - **📚 Traduzidos:** Abre a lista de obras concluídas com atalho para suas pastas.
+   - **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), com opção de ajustar previamente os PNGs para `1664 x 2352 px` mantendo a proporção em `<pasta>_ajustados`.
+   - **🔄 Reprocessar PDF:** Abre um modal para definir largura e altura (padrão `1664 x 2352 px`) e cor de preenchimento (`Branco` ou `Preto`), extrai o PDF selecionado, ajusta cada página com `ImageOps.pad` e remonta um novo arquivo `<nome>_reprocessado.pdf`.
+   - **🔃 Reordenar TXT:** Ordena numericamente, remove duplicatas e sincroniza o par `-org.txt` / `-ptbr.txt` (criando backup `.bak.txt`).
 
 ---
 
@@ -113,7 +110,6 @@ O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo sele
 ```bash
 pip install pytest pytest-cov
 pytest -v --cov=tradutor_rpg_gui --cov-report=term-missing
-
 ```
 
 ---
@@ -125,7 +121,6 @@ Para empacotar a aplicação utilizando o arquivo `tradutor_rpg_gui.spec` (que j
 ```bash
 pip install pyinstaller
 pyinstaller --clean tradutor_rpg_gui.spec
-
 ```
 
 O executável será gerado dentro da pasta `dist/tradutor_rpg_gui.exe`. Ele já está configurado para localizar automaticamente os navegadores do Playwright instalados em `%LOCALAPPDATA%\ms-playwright`.
@@ -157,4 +152,4 @@ prompt_texto = Extraia todo o texto desta página anexada na língua original e 
     === TRADUCAO ===
     [cole aqui o texto traduzido para o português do Brasil]
     === FIM_TRADUCAO ===
-
+```

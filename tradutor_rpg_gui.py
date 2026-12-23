@@ -162,7 +162,83 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
                 command=lambda p=pasta: self._abrir_no_explorador(p),
             ).pack(side="right", padx=12, pady=8)
 
+class JanelaReprocessarPDF(ctk.CTkToplevel):
+    """Modal para informar as dimensões alvo (padrão 1664 x 2352 px) ao reprocessar um PDF."""
 
+    def __init__(self, parent, callback_confirmar):
+        super().__init__(parent)
+        self.title("Reprocessar PDF")
+        self.geometry("390x235")
+        self.resizable(False, False)
+        self.callback_confirmar = callback_confirmar
+
+        self.transient(parent)
+        self.grab_set()
+
+        ctk.CTkLabel(
+            self,
+            text="Tamanho alvo das imagens (px):",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(pady=(18, 10))
+
+        frame_dim = ctk.CTkFrame(self, fg_color="transparent")
+        frame_dim.pack(pady=4)
+
+        ctk.CTkLabel(frame_dim, text="Largura:").grid(row=0, column=0, padx=(0, 6))
+        self.entry_largura = ctk.CTkEntry(frame_dim, width=90)
+        self.entry_largura.insert(0, "1664")
+        self.entry_largura.grid(row=0, column=1, padx=(0, 16))
+
+        ctk.CTkLabel(frame_dim, text="Altura:").grid(row=0, column=2, padx=(0, 6))
+        self.entry_altura = ctk.CTkEntry(frame_dim, width=90)
+        self.entry_altura.insert(0, "2352")
+        self.entry_altura.grid(row=0, column=3)
+
+        frame_cor = ctk.CTkFrame(self, fg_color="transparent")
+        frame_cor.pack(pady=10)
+        ctk.CTkLabel(frame_cor, text="Cor de preenchimento (pad):").pack(side="left", padx=(0, 8))
+        self.var_cor = ctk.StringVar(value="Branco")
+        ctk.CTkOptionMenu(
+            frame_cor,
+            variable=self.var_cor,
+            values=["Branco", "Preto"],
+            width=100,
+        ).pack(side="left")
+
+        frame_btns = ctk.CTkFrame(self, fg_color="transparent")
+        frame_btns.pack(pady=(14, 10))
+
+        ctk.CTkButton(
+            frame_btns,
+            text="Selecionar PDF e Reprocessar",
+            width=205,
+            fg_color="#00838f",
+            hover_color="#006064",
+            command=self._confirmar,
+        ).pack(side="left", padx=6)
+
+        ctk.CTkButton(
+            frame_btns,
+            text="Cancelar",
+            width=90,
+            fg_color="#455a64",
+            hover_color="#263238",
+            command=self.destroy,
+        ).pack(side="left", padx=6)
+
+    def _confirmar(self):
+        try:
+            largura = int(self.entry_largura.get().strip())
+            altura = int(self.entry_altura.get().strip())
+            if largura <= 0 or altura <= 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("Dimensões inválidas", "Informe números inteiros positivos para largura e altura.")
+            return
+
+        cor_fundo = "white" if self.var_cor.get() == "Branco" else "black"
+        self.destroy()
+        self.callback_confirmar(largura, altura, cor_fundo)
 class TradutorRPGGui(ctk.CTk):
     def __init__(self, diretorio_base: Path | None = None):
         super().__init__()
@@ -173,7 +249,7 @@ class TradutorRPGGui(ctk.CTk):
         self._lock_log = threading.Lock()
 
         self.title("Tradutor Visual de RPG - Gemini Automator")
-        self.geometry("780x755")
+        self.geometry("880x755")
         self.resizable(False, False)
 
         self.config_ini = self._carregar_ou_criar_ini()
@@ -479,6 +555,12 @@ class TradutorRPGGui(ctk.CTk):
             command=self._selecionar_e_reordenar_txt
         )
         self.btn_reordenar_txt.pack(side="left", padx=5)
+
+        self.btn_reprocessar_pdf = ctk.CTkButton(
+            frame_botoes, text="🔄 Reprocessar PDF", width=130, fg_color="#00838f", hover_color="#006064",
+            command=self._abrir_modal_reprocessar_pdf
+        )
+        self.btn_reprocessar_pdf.pack(side="left", padx=5)
 
         self.btn_parar = ctk.CTkButton(
             frame_botoes, text="⏹ Parar", width=85, fg_color="#c62828", hover_color="#8e0000",
@@ -1548,6 +1630,97 @@ class TradutorRPGGui(ctk.CTk):
         elif not todas_concluidas:
             self.log(f"\n[AVISO] Obra '{pdf_path.stem}' ainda possui páginas pendentes no livro completo. Arquivos mantidos para retomada.")
 
+    def _abrir_modal_reprocessar_pdf(self):
+        JanelaReprocessarPDF(self, self._selecionar_e_reprocessar_pdf)
+
+    def _selecionar_e_reprocessar_pdf(self, largura: int, altura: int, cor_fundo: str = "white"):
+        caminho_pdf = filedialog.askopenfilename(
+            title="Selecione o PDF para extrair, redimensionar e remontar",
+            initialdir=str(self.pasta_pdf),
+            filetypes=[("Arquivos PDF", "*.pdf")],
+        )
+        if not caminho_pdf:
+            return
+
+        pdf_origem = Path(caminho_pdf)
+        self.btn_reprocessar_pdf.configure(state="disabled")
+        threading.Thread(
+            target=self._executar_reprocessamento_pdf,
+            args=(pdf_origem, (largura, altura), cor_fundo),
+            daemon=True,
+        ).start()
+
+    def _executar_reprocessamento_pdf(
+        self, pdf_origem: Path, tamanho_alvo: tuple[int, int], cor_fundo: str = "white"
+    ):
+        """Extrai o PDF em imagens, aplica ImageOps.pad no tamanho alvo e remonta em um novo PDF A4."""
+        sucesso = False
+        try:
+            largura, altura = tamanho_alvo
+            pasta_temp = pdf_origem.parent / f"{pdf_origem.stem}_{largura}x{altura}"
+            pasta_temp.mkdir(parents=True, exist_ok=True)
+            destino_pdf = pdf_origem.parent / f"{pdf_origem.stem}_reprocessado.pdf"
+
+            self.log(f"\n[REPROCESSAR PDF] Abrindo '{pdf_origem.name}' -> alvo {largura}x{altura} px ({cor_fundo})...")
+            doc_origem = fitz.open(pdf_origem)
+            total = len(doc_origem)
+            digitos = max(3, len(str(total)))
+            imagens_ajustadas: list[Path] = []
+
+            for i, pagina in enumerate(doc_origem, start=1):
+                pix = pagina.get_pixmap(dpi=200)
+                img_pil = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                ajustada = ImageOps.pad(img_pil, tamanho_alvo, method=Image.Resampling.LANCZOS, color=cor_fundo)
+
+                caminho_img = pasta_temp / f"{pdf_origem.stem}-pagina-{i:0{digitos}d}.png"
+                ajustada.save(caminho_img, format="PNG")
+                imagens_ajustadas.append(caminho_img)
+                pix = None
+
+                self.atualizar_status(f"Reprocessando pág. {i}/{total} ({largura}x{altura})...", (i / total) * 0.7)
+
+            doc_origem.close()
+
+            largura_a4, altura_a4 = fitz.paper_size("a4")
+            retangulo_a4 = fitz.Rect(0, 0, largura_a4, altura_a4)
+            doc_saida = fitz.open()
+
+            for idx, img_path in enumerate(imagens_ajustadas, start=1):
+                pix_origem = fitz.Pixmap(str(img_path))
+                if pix_origem.alpha:
+                    pix_origem = fitz.Pixmap(fitz.csRGB, pix_origem)
+                pagina_nova = doc_saida.new_page(width=largura_a4, height=altura_a4)
+                pagina_nova.insert_image(retangulo_a4, pixmap=pix_origem)
+                pix_origem = None
+
+                self.atualizar_status(f"Remontando PDF: pág. {idx}/{total}...", 0.7 + (idx / total) * 0.3)
+
+            doc_saida.save(str(destino_pdf), garbage=4, deflate=True)
+            doc_saida.close()
+
+            sucesso = True
+            self.log(
+                f"[REPROCESSAR PDF] Concluído!\n"
+                f"  -> Imagens ({largura}x{altura}): {pasta_temp}\n"
+                f"  -> Novo PDF: {destino_pdf}"
+            )
+            self.atualizar_status(f"PDF reprocessado ({total} páginas em {largura}x{altura})!", 1.0)
+            self.after(
+                0,
+                lambda: messagebox.showinfo(
+                    "PDF Reprocessado",
+                    f"Concluído ({total} páginas em {largura}x{altura} px)!\n\n"
+                    f"PDF: {destino_pdf}\nImagens: {pasta_temp}",
+                ),
+            )
+        except (RuntimeError, ValueError, OSError) as e:
+            self.log(f"[ERRO REPROCESSAR PDF] {e}")
+            self.atualizar_status("Erro ao reprocessar PDF.")
+            self.after(0, lambda err=e: messagebox.showerror("Erro ao reprocessar PDF", str(err)))
+        finally:
+            self._tocar_alerta_sonoro(tipo="sucesso" if sucesso else "alerta")
+            self.after(0, lambda: self.btn_reprocessar_pdf.configure(state="normal"))
+
     def executar_fluxo(
         self, pdf_path: Path, paginas_alvo: list[int] | None = None,
         modo: str = "imagem", prompt_traducao: str = PROMPT_IMAGEM_PADRAO
@@ -1610,7 +1783,6 @@ class TradutorRPGGui(ctk.CTk):
         finally:
             self._tocar_alerta_sonoro(tipo="sucesso" if concluiu_sem_erro else "alerta")
             self._finalizar_ui()
-
 
 if __name__ == "__main__":
     app = TradutorRPGGui()
