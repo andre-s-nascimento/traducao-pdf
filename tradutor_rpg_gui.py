@@ -42,6 +42,10 @@ else:
 ARQUIVO_INI = DIRETORIO_BASE / "tradutor_rpg_gui.ini"
 
 SELETOR_INPUT_ARQUIVO = 'input[type="file"]'
+URL_GEMINI = "https://gemini.google.com/app"
+PADRAO_GLOB_PDF = "*.pdf"
+SELETOR_RESPOSTA_MODELO = "message-content, model-response"
+SELETOR_IMAGENS_GERADAS = 'generated-image img, single-image img, img[src*="googleusercontent.com/gg/"]'
 SUFIXO_TXT_ORIGINAL = "-org.txt"
 SUFIXO_TXT_PTBR = "-ptbr.txt"
 EXTENSOES_TRADUZIDAS = (".png", ".jpg", ".jpeg")
@@ -492,6 +496,18 @@ class TradutorRPGGui(ctk.CTk):
             command=self._ao_alternar_modo_switch,
         )
         self.switch_modo.pack(side="left", padx=(12, 15), pady=7)
+
+        self.var_switch_spread = ctk.IntVar(value=0)
+        self.switch_spread = ctk.CTkSwitch(
+            frame_modo,
+            text="Página Dupla (Spread)",
+            variable=self.var_switch_spread,
+            onvalue=1,
+            offvalue=0,
+            progress_color="#1565c0",
+            font=ctk.CTkFont(weight="bold"),
+        )
+        self.switch_spread.pack(side="right", padx=(10, 12), pady=7)
 
         texto_modo_inicial = (
             "📝 Modo Ativo: Extrair Texto (.txt Original + PT-BR)"
@@ -996,7 +1012,7 @@ class TradutorRPGGui(ctk.CTk):
         JanelaLivrosTraduzidos(self, self.pasta_saida)
 
     def _verificar_pdf_na_pasta(self):
-        self.pdfs_disponiveis = sorted(self.pasta_pdf.glob("*.pdf"))
+        self.pdfs_disponiveis = sorted(self.pasta_pdf.glob(PADRAO_GLOB_PDF))
         qtd = len(self.pdfs_disponiveis)
 
         if qtd == 0:
@@ -1031,7 +1047,7 @@ class TradutorRPGGui(ctk.CTk):
     def _escolher_e_copiar_pdf(self):
         caminho_origem = filedialog.askopenfilename(
             title="Selecione o arquivo PDF do livro",
-            filetypes=[("Arquivos PDF", "*.pdf")]
+            filetypes=[("Arquivos PDF", PADRAO_GLOB_PDF)]
         )
         if not caminho_origem:
             return
@@ -1254,7 +1270,7 @@ class TradutorRPGGui(ctk.CTk):
             "try again later",
         ]
         with contextlib.suppress(PlaywrightError):
-            ultima_resposta = page.locator("message-content, model-response").last
+            ultima_resposta = page.locator(SELETOR_RESPOSTA_MODELO).last
             if ultima_resposta.count() > 0:
                 texto = ultima_resposta.inner_text(timeout=2000).lower()
                 return next((termo for termo in termos_limite if termo in texto), None)
@@ -1369,7 +1385,7 @@ class TradutorRPGGui(ctk.CTk):
         self._baixar_via_botao_ui(page, imagem_gerada, destino)
 
     def _aguardar_login_usuario(self, page):
-        page.goto("https://gemini.google.com/app", wait_until="domcontentloaded")
+        page.goto(URL_GEMINI, wait_until="domcontentloaded")
         self.log("\n" + "=" * 50)
         self.log("Verifique o navegador. Se necessário, faça login.")
         self.log("Depois clique no botão azul 'Já fiz Login'.")
@@ -1406,7 +1422,7 @@ class TradutorRPGGui(ctk.CTk):
         fc_info.value.set_files(str(arquivo.resolve()))
 
     def _anexar_e_enviar_prompt(self, page, arquivo: Path, prompt_traducao: str):
-        page.goto("https://gemini.google.com/app", wait_until="domcontentloaded")
+        page.goto(URL_GEMINI, wait_until="domcontentloaded")
         time.sleep(3)
 
         caixa_texto = page.locator('div[role="textbox"]').first
@@ -1462,62 +1478,196 @@ class TradutorRPGGui(ctk.CTk):
 
         return False
 
-    def _aguardar_e_processar_resposta(
-        self, page, pdf_path: Path, arquivo: Path, destino: Path, timeout_segundos: int, modo: str
-    ):
-        """Aguarda a resposta do Gemini pelo tempo configurado e trata imagem, texto ou folha em branco/sem texto."""
-        imagem_gerada = page.locator('generated-image img, single-image img, img[src*="googleusercontent.com/gg/"]').last
-        ultima_resposta = page.locator("message-content, model-response").last
-        tentativas = max(1, timeout_segundos // 3)
+    @staticmethod
+    def _agrupar_em_spreads(arquivos_alvo: list[tuple[int, Path]], total_livro: int) -> list[list[tuple[int, Path]]]:
+        """Agrupa páginas como livro: Capa (1) sozinha, depois pares (2,3), (4,5)... e contracapa se sobrar."""
+        mapa = dict(arquivos_alvo)
+        grupos: list[list[tuple[int, Path]]] = []
 
-        termos_sem_traducao_imagem = [
-            "em branco",
-            "página vazia",
-            "imagem vazia",
-            "totalmente branca",
-            "não há texto",
-            "nenhum texto",
-            "sem texto",
-            "não possui texto",
-            "não contém texto",
-            "apenas uma imagem",
-            "apenas ilustração",
-            "apenas arte",
-            "nada para traduzir",
-            "nada a traduzir",
-            "completely blank",
-            "blank page",
-            "empty page",
-            "no text",
-            "nothing to translate",
-        ]
+        if 1 in mapa:
+            grupos.append([(1, mapa[1])])
+
+        num = 2
+        while num <= total_livro:
+            par: list[tuple[int, Path]] = []
+            if num in mapa:
+                par.append((num, mapa[num]))
+            if (num + 1) in mapa:
+                par.append((num + 1, mapa[num + 1]))
+            if par:
+                grupos.append(par)
+            num += 2
+
+        return grupos
+
+    def _processar_spread_imagens(
+        self, page, pdf_path: Path, par: list[tuple[int, Path]], prompt_base: str, timeout_segundos: int
+    ) -> int:
+        """Envia as 2 páginas juntas para contexto e gera/baixa 1 imagem por turno no mesmo chat."""
+        if len(par) == 1:
+            _, arq = par[0]
+            destino = self.pasta_saida / f"{arq.stem}_pt.png"
+            ok = self._processar_pagina(page, pdf_path, arq, destino, prompt_base, timeout_segundos, "imagem")
+            return 1 if ok else 0
+
+        (num_esq, arq_esq), (num_dir, arq_dir) = par
+        dest_esq = self.pasta_saida / f"{arq_esq.stem}_pt.png"
+        dest_dir = self.pasta_saida / f"{arq_dir.stem}_pt.png"
+
+        try:
+            page.goto(URL_GEMINI, wait_until="domcontentloaded")
+            time.sleep(3)
+            page.locator('div[role="textbox"]').first.wait_for(state="visible", timeout=15000)
+
+            self._anexar_multiplos_arquivos(page, [arq_esq, arq_dir])
+            time.sleep(5)
+
+            prompt_esq = (
+                "Estas duas imagens formam uma página dupla (spread) de um livro de RPG: "
+                "a 1ª é a página da ESQUERDA (par) e a 2ª é a página da DIREITA (ímpar). "
+                "Analise ambas juntas para manter o contexto, glossário e continuidade de frases/banners.\n"
+                "PASSO 1: Gere APENAS a imagem traduzida da página da ESQUERDA (1ª imagem).\n\n"
+                f"{prompt_base}"
+            )
+            self._enviar_prompt_mesmo_chat(page, prompt_esq)
+            self._aguardar_nova_imagem_turno(page, qtd_imagens_antes=0, destino=dest_esq, timeout_segundos=timeout_segundos)
+            self.log(f"  -> [SPREAD] Página esquerda ({num_esq}) salva: {dest_esq.name}")
+
+            if not self.rodando:
+                return 1
+
+            time.sleep(random.uniform(10, 18))
+
+            imgs_locator = page.locator(SELETOR_IMAGENS_GERADAS)
+            qtd_antes_dir = imgs_locator.count()
+
+            prompt_dir = (
+                "Agora, mantendo exatamente o mesmo contexto, termos e estilo da página anterior, "
+                "PASSO 2: Gere APENAS a imagem traduzida da página da DIREITA (2ª imagem anexada)."
+            )
+            self._enviar_prompt_mesmo_chat(page, prompt_dir)
+            self._aguardar_nova_imagem_turno(page, qtd_imagens_antes=qtd_antes_dir, destino=dest_dir, timeout_segundos=timeout_segundos)
+            self.log(f"  -> [SPREAD] Página direita ({num_dir}) salva: {dest_dir.name}")
+
+            self.falhas_consecutivas = 0
+            return 2
+        except (PlaywrightError, RuntimeError, OSError) as e:
+            self._tratar_erro_pagina(arq_esq, e)
+            return 0
+
+    def _anexar_multiplos_arquivos(self, page, arquivos: list[Path]):
+        """Anexa 1 ou 2 imagens de uma vez no input[type='file'] do Gemini."""
+        opcao_upload = page.locator('button[data-test-id="local-images-files-uploader-button"]').first
+        btn_mais = page.locator('button[aria-label="Envio e ferramentas"], button[aria-label*="Envio"]').first
+        inputs_arquivo = page.locator(SELETOR_INPUT_ARQUIVO)
+
+        for _ in range(3):
+            if opcao_upload.is_visible() or inputs_arquivo.count() > 0:
+                break
+            if btn_mais.count() > 0:
+                btn_mais.click()
+            time.sleep(1.0)
+
+        if inputs_arquivo.count() == 0 and opcao_upload.is_visible():
+            opcao_upload.evaluate("el => el.click()")
+            time.sleep(1.0)
+
+        caminhos = [str(a.resolve()) for a in arquivos]
+        if inputs_arquivo.count() > 0:
+            inputs_arquivo.last.set_input_files(caminhos)
+            return
+
+        with page.expect_file_chooser(timeout=10000) as fc_info:
+            opcao_upload.click(force=True)
+        fc_info.value.set_files(caminhos)
+
+    def _enviar_prompt_mesmo_chat(self, page, prompt_texto: str):
+        """Envia um novo prompt na conversa já aberta (usado no 2º turno do spread)."""
+        caixa_texto = page.locator('div[contenteditable="true"], rich-textarea div[role="textbox"]').first
+        caixa_texto.click()
+        caixa_texto.fill(prompt_texto)
+        time.sleep(1)
+        caixa_texto.press("Enter")
+        self.log("  -> Aguardando resposta do Gemini (2º turno do spread)...")
+
+    def _aguardar_nova_imagem_turno(
+        self, page, qtd_imagens_antes: int, destino: Path, timeout_segundos: int
+    ):
+        """No 2º turno do spread, espera aparecer uma imagem NOVA além da que já foi gerada no 1º turno."""
+        imgs_locator = page.locator(SELETOR_IMAGENS_GERADAS)
+        ultima_resposta = page.locator(SELETOR_RESPOSTA_MODELO).last
+        tentativas = max(1, timeout_segundos // 3)
 
         for _ in range(tentativas):
             if not self.rodando:
                 return
 
-            if modo == "imagem":
-                if imagem_gerada.is_visible():
-                    self._baixar_imagem_visivel(page, imagem_gerada, destino)
-                    return
+            if imgs_locator.count() > qtd_imagens_antes and imgs_locator.last.is_visible():
+                self._baixar_imagem_visivel(page, imgs_locator.last, destino)
+                return
 
-                # No modo imagem, verifica limite de cota ou aviso de página em branco / sem texto para traduzir
-                if ultima_resposta.count() > 0:
-                    texto = ultima_resposta.inner_text(timeout=2000)
-                    aviso_limite = self._verificar_limite_atingido(page)
-                    if aviso_limite:
-                        raise RuntimeError(f"LIMITE_LLM_DETECTADO: '{aviso_limite}'")
-                    if any(termo in texto.lower() for termo in termos_sem_traducao_imagem):
-                        time.sleep(2.0)
-                        fitz.Pixmap(str(arquivo)).save(str(destino))
-                        self.log(
-                            f"  -> [SEM TEXTO / ARTE] Gemini informou que não há texto para traduzir. "
-                            f"Original copiada como '{destino.name}' e avançando."
-                        )
-                        return
-            else:
-                if self._verificar_resposta_textual(page, ultima_resposta, pdf_path, arquivo, destino, modo):
-                    return
+            if ultima_resposta.count() > 0:
+                aviso_limite = self._verificar_limite_atingido(page)
+                if aviso_limite:
+                    raise RuntimeError(f"LIMITE_LLM_DETECTADO: '{aviso_limite}'")
+
+            time.sleep(3)
+
+        raise TimeoutError(f"Timeout de {timeout_segundos}s aguardando nova imagem do 2º turno.")
+
+    def _verificar_resposta_imagem(
+        self, page, imagem_gerada, ultima_resposta, arquivo: Path, destino: Path
+    ) -> bool:
+        """Verifica se a imagem foi gerada, se houve limite ou se a página não tem texto para traduzir."""
+        if imagem_gerada.is_visible():
+            self._baixar_imagem_visivel(page, imagem_gerada, destino)
+            return True
+
+        if ultima_resposta.count() == 0:
+            return False
+
+        texto = ultima_resposta.inner_text(timeout=2000).lower()
+        aviso_limite = self._verificar_limite_atingido(page)
+        if aviso_limite:
+            raise RuntimeError(f"LIMITE_LLM_DETECTADO: '{aviso_limite}'")
+
+        termos_sem_traducao = (
+            "em branco", "página vazia", "imagem vazia", "totalmente branca",
+            "não há texto", "nenhum texto", "sem texto", "não possui texto",
+            "não contém texto", "apenas uma imagem", "apenas ilustração",
+            "apenas arte", "nada para traduzir", "nada a traduzir",
+            "completely blank", "blank page", "empty page", "no text", "nothing to translate",
+        )
+        if any(termo in texto for termo in termos_sem_traducao):
+            time.sleep(2.0)
+            fitz.Pixmap(str(arquivo)).save(str(destino))
+            self.log(
+                f"  -> [SEM TEXTO / ARTE] Gemini informou que não há texto para traduzir. "
+                f"Original copiada como '{destino.name}' e avançando."
+            )
+            return True
+
+        return False
+
+    def _aguardar_e_processar_resposta(
+        self, page, pdf_path: Path, arquivo: Path, destino: Path, timeout_segundos: int, modo: str
+    ):
+        """Aguarda a resposta do Gemini pelo tempo configurado e trata imagem, texto ou folha em branco/sem texto."""
+        imagem_gerada = page.locator(SELETOR_IMAGENS_GERADAS).last
+        ultima_resposta = page.locator(SELETOR_RESPOSTA_MODELO).last
+        tentativas = max(1, timeout_segundos // 3)
+
+        for _ in range(tentativas):
+            if not self.rodando:
+                return
+
+            concluido = (
+                self._verificar_resposta_imagem(page, imagem_gerada, ultima_resposta, arquivo, destino)
+                if modo == "imagem"
+                else self._verificar_resposta_textual(page, ultima_resposta, pdf_path, arquivo, destino, modo)
+            )
+            if concluido:
+                return
 
             time.sleep(3)
 
@@ -1637,7 +1787,7 @@ class TradutorRPGGui(ctk.CTk):
         caminho_pdf = filedialog.askopenfilename(
             title="Selecione o PDF para extrair, redimensionar e remontar",
             initialdir=str(self.pasta_pdf),
-            filetypes=[("Arquivos PDF", "*.pdf")],
+            filetypes=[("Arquivos PDF", PADRAO_GLOB_PDF)],
         )
         if not caminho_pdf:
             return
@@ -1721,6 +1871,27 @@ class TradutorRPGGui(ctk.CTk):
             self._tocar_alerta_sonoro(tipo="sucesso" if sucesso else "alerta")
             self.after(0, lambda: self.btn_reprocessar_pdf.configure(state="normal"))
 
+    def _processar_lista_spreads(
+        self, page, pdf_path: Path, arquivos_filtrados: list[tuple[int, Path]], total_livro: int,
+        tamanho_lote: int, minutos_pausa: float, timeout_segundos: int, prompt_traducao: str
+    ) -> int:
+        """Processa a obra em pares de página dupla (spread) no modo imagem."""
+        grupos = self._agrupar_em_spreads(arquivos_filtrados, total_livro)
+        processadas_sessao = 0
+        for idx_grupo, par in enumerate(grupos, start=1):
+            if not self.rodando:
+                break
+            self.log(f"[SPREAD {idx_grupo}/{len(grupos)}] Processando {[n for n, _ in par]}...")
+            processadas_sessao += self._processar_spread_imagens(
+                page, pdf_path, par, prompt_traducao, timeout_segundos
+            )
+            self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
+            if self.rodando and idx_grupo < len(grupos):
+                self._executar_pausa_cadencia(
+                    processadas_sessao, tamanho_lote, minutos_pausa, idx_grupo / len(grupos)
+                )
+        return processadas_sessao
+
     def executar_fluxo(
         self, pdf_path: Path, paginas_alvo: list[int] | None = None,
         modo: str = "imagem", prompt_traducao: str = PROMPT_IMAGEM_PADRAO
@@ -1765,10 +1936,16 @@ class TradutorRPGGui(ctk.CTk):
 
                 pasta_arquivada = self.pasta_saida / f"{pdf_path.stem} (traduzido)"
 
-                processadas_sessao = self._processar_lista_paginas(
-                    page, pdf_path, arquivos_filtrados, total_livro,
-                    pasta_arquivada, tamanho_lote, minutos_pausa, timeout_segundos, prompt_traducao, modo
-                )
+                if modo == "imagem" and self.var_switch_spread.get() == 1:
+                    processadas_sessao = self._processar_lista_spreads(
+                        page, pdf_path, arquivos_filtrados, total_livro,
+                        tamanho_lote, minutos_pausa, timeout_segundos, prompt_traducao
+                    )
+                else:
+                    processadas_sessao = self._processar_lista_paginas(
+                        page, pdf_path, arquivos_filtrados, total_livro,
+                        pasta_arquivada, tamanho_lote, minutos_pausa, timeout_segundos, prompt_traducao, modo
+                    )
 
                 self._verificar_e_arquivar_obra(pdf_path, todos_arquivos, pasta_arquivada, modo)
                 context.close()

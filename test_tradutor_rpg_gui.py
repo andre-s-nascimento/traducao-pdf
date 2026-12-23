@@ -124,7 +124,8 @@ def test_reordenar_e_sincronizar_par_txt(app_fake):
 
     blocos_alvo, total_lidos = app_fake._parsear_blocos_txt(arq_org)
     par_org, par_ptbr = app_fake._localizar_par_txt(arq_org)
-    assert par_org == arq_org and par_ptbr == arq_pt
+    assert par_org == arq_org
+    assert par_ptbr == arq_pt
 
     qtd_ptbr, backup_path, duplicadas, sincronizadas = app_fake._reordenar_par_txt(
         par_org, par_ptbr, arq_org, blocos_alvo, total_lidos
@@ -429,3 +430,59 @@ def test_processar_lista_paginas_pula_ja_processada_e_branca(app_fake):
     assert processadas == 1
     assert app_fake._processar_pagina.call_count == 1
     assert (app_fake.pasta_saida / "L-pagina-002_pt.png").exists()        
+
+    # --- 14. Modo Página Dupla (Spread) ---
+def test_agrupar_em_spreads_impar_e_par(app_fake):
+    # Livro com 5 páginas (ímpar): [1], [2, 3], [4, 5]
+    pags_5 = [(i, app_fake.pasta_entrada / f"L-pagina-{i:03d}.jpg") for i in range(1, 6)]
+    grupos_5 = app_fake._agrupar_em_spreads(pags_5, total_livro=5)
+    assert [[n for n, _ in g] for g in grupos_5] == [[1], [2, 3], [4, 5]]
+
+    # Livro com 6 páginas (par): [1], [2, 3], [4, 5], [6]
+    pags_6 = [(i, app_fake.pasta_entrada / f"L-pagina-{i:03d}.jpg") for i in range(1, 7)]
+    grupos_6 = app_fake._agrupar_em_spreads(pags_6, total_livro=6)
+    assert [[n for n, _ in g] for g in grupos_6] == [[1], [2, 3], [4, 5], [6]]
+
+    # Filtro parcial (ex: usuário pediu só páginas 2, 3 e 4)
+    filtro = [pags_6[1], pags_6[2], pags_6[3]]
+    grupos_filtro = app_fake._agrupar_em_spreads(filtro, total_livro=6)
+    assert [[n for n, _ in g] for g in grupos_filtro] == [[2, 3], [4]]
+
+
+def test_processar_spread_imagens_pagina_unica_delega(app_fake):
+    pdf_path = app_fake.pasta_pdf / "S.pdf"
+    p1 = app_fake.pasta_entrada / "S-pagina-001.jpg"
+    app_fake._processar_pagina = MagicMock(return_value=True)
+
+    qtd = app_fake._processar_spread_imagens(MagicMock(), pdf_path, [(1, p1)], "prompt", 30)
+    assert qtd == 1
+    app_fake._processar_pagina.assert_called_once()
+
+
+def test_processar_spread_imagens_dois_turnos(app_fake):
+    pdf_path = app_fake.pasta_pdf / "S.pdf"
+    p2 = app_fake.pasta_entrada / "S-pagina-002.jpg"
+    p3 = app_fake.pasta_entrada / "S-pagina-003.jpg"
+
+    page = MagicMock()
+    page.locator.return_value.count.return_value = 1  # simula 1 imagem após o 1º turno
+
+    app_fake._anexar_multiplos_arquivos = MagicMock()
+    app_fake._enviar_prompt_mesmo_chat = MagicMock()
+    app_fake._aguardar_nova_imagem_turno = MagicMock()
+
+    with patch("tradutor_rpg_gui.time.sleep"):
+        qtd = app_fake._processar_spread_imagens(page, pdf_path, [(2, p2), (3, p3)], "prompt", 30)
+
+    assert qtd == 2
+    # Deve anexar as 2 imagens juntas uma única vez
+    app_fake._anexar_multiplos_arquivos.assert_called_once_with(page, [p2, p3])
+    # Deve enviar 2 prompts no mesmo chat (esquerda e depois direita)
+    assert app_fake._enviar_prompt_mesmo_chat.call_count == 2
+    # Deve baixar 2 imagens (qtd_antes=0 na esquerda, qtd_antes=1 na direita)
+    assert app_fake._aguardar_nova_imagem_turno.call_count == 2
+    chamada_esq = app_fake._aguardar_nova_imagem_turno.call_args_list[0].kwargs
+    chamada_dir = app_fake._aguardar_nova_imagem_turno.call_args_list[1].kwargs
+    assert chamada_esq["qtd_imagens_antes"] == 0
+    assert chamada_dir["qtd_imagens_antes"] == 1
+    assert app_fake.falhas_consecutivas == 0

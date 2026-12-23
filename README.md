@@ -9,6 +9,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
 - **Dois Modos de Operação (Switch na Interface):**
   - **🖼️ Modo Imagem (PNG):** Envia cada página para edição no Gemini e salva a versão traduzida como `<pagina>_pt.png`. Mantém um prompt exclusivo para tradução visual e **ignora respostas puramente em texto** para garantir a geração da imagem.
   - **📝 Modo Texto (`.txt`):** Extrai o texto original e a tradução em PT-BR utilizando delimitadores (`=== ORIGINAL ===` / `=== TRADUCAO ===`), gravando de forma sincronizada nos arquivos `<livro>-org.txt` e `<livro>-ptbr.txt`. Mantém um prompt dedicado separado no `.ini`.
+- **Modo Página Dupla (Spread):** Opcional no modo imagem, envia a página par da esquerda e a página ímpar da direita juntas ao Gemini. A capa é processada isoladamente; os pares seguintes são agrupados como `(2, 3)`, `(4, 5)` e assim por diante, mantendo contexto, glossário e continuidade em dois turnos no mesmo chat.
 - **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
 - **Seleção Inteligente de Obras e Páginas:**
   - Bloqueia o início caso a pasta `./livro_pdf` esteja vazia, permitindo importar um PDF diretamente pela interface.
@@ -91,11 +92,12 @@ python tradutor_rpg_gui.py
 2. Selecione o modo desejado no switch **Modo Texto (.txt)**:
    - **Desligado:** Tradução Visual (gera imagens `_pt.png`).
    - **Ligado:** Extração em Texto (gera `-org.txt` e `-ptbr.txt`).
-3. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo.
-4. Clique em **▶ Iniciar**.
-5. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login** na interface.
-6. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
-7. Utilize os botões utilitários a qualquer momento:
+3. No modo imagem, ative opcionalmente **Página Dupla (Spread)** para processar pares de páginas abertas lado a lado. Com o filtro parcial, a capa continua isolada e apenas as páginas selecionadas são agrupadas em pares.
+4. Ajuste, se desejar, **Páginas por lote**, **Pausa entre lotes (min)**, **Timeout geração (s)**, o filtro de **Páginas** (`todas`, `5` ou `5-23`) e o **Prompt** do modo ativo.
+5. Clique em **▶ Iniciar**.
+6. Na janela do navegador que será aberta, faça login na sua conta Google (necessário apenas na primeira execução) e clique em **✔ Já fiz Login** na interface.
+7. Acompanhe o progresso pelos contadores da tela e pelo console integrado. Caso atinja o limite do Gemini ou clique em **⏹ Parar**, basta iniciar novamente mais tarde que o programa retomará automaticamente da próxima página pendente.
+8. Utilize os botões utilitários a qualquer momento:
    - **📚 Traduzidos:** Abre a lista de obras concluídas com atalho para suas pastas.
    - **📄 PDF A4:** Converte uma pasta de imagens em um PDF A4 sem bordas (`<Nome>_A4.pdf`), com opção de ajustar previamente os PNGs para `1664 x 2352 px` mantendo a proporção em `<pasta>_ajustados`.
    - **🔄 Reprocessar PDF:** Abre um modal para definir largura e altura (padrão `1664 x 2352 px`) e cor de preenchimento (`Branco` ou `Preto`), extrai o PDF selecionado, ajusta cada página com `ImageOps.pad` e remonta um novo arquivo `<nome>_reprocessado.pdf`.
