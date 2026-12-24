@@ -10,7 +10,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - **🖼️ Modo Imagem (PNG):** Envia cada página para edição no Gemini e salva a versão traduzida como `<pagina>_pt.png`. Mantém um prompt exclusivo para tradução visual e **ignora respostas puramente em texto** para garantir a geração da imagem.
   - **📝 Modo Texto (`.txt`):** Extrai o texto original e a tradução em PT-BR utilizando delimitadores (`=== ORIGINAL ===` / `=== TRADUCAO ===`), gravando de forma sincronizada nos arquivos `<livro>-org.txt` e `<livro>-ptbr.txt`. Mantém um prompt dedicado separado no `.ini`.
 - **Prompts salvos por livro:** Permite associar o prompt atual ao livro selecionado, com bibliotecas separadas para os modos Imagem e Texto. A associação é carregada automaticamente ao selecionar o PDF; um modal permite pesquisar prompts salvos pelo nome do livro.
-- **Interface redimensionável:** A janela pode ser ajustada ao espaço disponível, e o campo de prompt cresce junto com ela para facilitar a leitura e edição de instruções longas.
+- **Interface redimensionável e temas:** A janela pode ser ajustada ao espaço disponível, o campo de prompt cresce junto com ela e o botão no topo alterna entre temas claro e escuro, salvando a preferência.
 - **Modo Página Dupla (Spread):** Opcional no modo imagem, envia a página par da esquerda e a página ímpar da direita juntas ao Gemini. A capa é processada isoladamente; os pares seguintes são agrupados como `(2, 3)`, `(4, 5)` e assim por diante, mantendo contexto, glossário e continuidade em dois turnos no mesmo chat.
 - **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
 - **Seleção Inteligente de Obras e Páginas:**
@@ -37,7 +37,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
 - **Controle de Cadência, Timeout e Proteção contra Rate Limit:**
   - Aplica intervalos aleatórios entre páginas (20s a 35s), pausas programadas entre lotes e timeout configurável por página.
   - Monitora avisos de limite diário do Gemini e falhas/timeouts consecutivos, interrompendo a execução com segurança para retomada posterior sem perda de progresso.
-- **Log Persistente em Arquivo:** Registra todas as ações com timestamp em `tradutor_rpg_gui.log` de forma thread-safe.
+- **Log Persistente em Arquivo:** Registra todas as ações com timestamp em `tradutor_rpg_gui.log` de forma thread-safe. O log ao vivo também exibe o horário em cada linha no formato `DD/MM/AA|HH:MM:SS - mensagem`.
 - **Arquivamento e Biblioteca Integrada:**
   - Ao concluir 100% de um livro no modo ativo, move automaticamente as imagens `_pt` e arquivos `.txt` para `./obra_traduzida/<Nome do Livro> (traduzido)` e transfere o PDF original para `./livros_traduzidos_pdf`.
   - Inclui o modal **📚 Traduzidos**, listando todas as obras concluídas, contagem de imagens, indicação de arquivos `.txt` e botão para abrir a pasta no Explorador de Arquivos.
@@ -172,6 +172,7 @@ minutos_pausa = 10
 timeout_segundos = 240
 paginas = todas
 modo_operacao = imagem
+tema = dark
 prompt_imagem = Gere uma nova imagem editando esta página anexada: traduza todos os textos em inglês para o português do Brasil, mantendo exatamente o mesmo layout, arte de fundo, texturas, fontes, cores, silhuetas e números de página. Não responda com texto, apenas gere a imagem traduzida.
 prompt_texto = Extraia todo o texto desta página anexada na língua original e traduza-o fielmente para o português do Brasil, preservando a estrutura de títulos, tabelas e parágrafos. Não gere imagens. Responda EXATAMENTE no formato abaixo usando os delimitadores:
     

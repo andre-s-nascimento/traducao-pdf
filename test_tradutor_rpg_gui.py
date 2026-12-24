@@ -1,4 +1,5 @@
 import configparser
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -42,6 +43,7 @@ def app_fake(tmp_path: Path):
         p.mkdir(parents=True, exist_ok=True)
 
     app.rodando = True
+    app.tema_atual = "dark"
     app.falhas_consecutivas = 0
     app.max_falhas_consecutivas = 2
     app.pdfs_disponiveis = []
@@ -76,6 +78,44 @@ def test_usa_chromium_instalado_no_perfil_quando_nao_ha_bundle(tmp_path: Path):
     caminho_padrao = tmp_path / "perfil" / "ms-playwright"
 
     assert _determinar_caminho_navegadores(tmp_path / "app", caminho_padrao) == caminho_padrao
+
+
+@pytest.mark.parametrize(
+    ("tema_atual", "tema_esperado", "texto_botao"),
+    [
+        ("dark", "light", "🌙 Tema escuro"),
+        ("light", "dark", "☀️ Tema claro"),
+    ],
+)
+def test_alternar_tema(app_fake, tema_atual, tema_esperado, texto_botao):
+    app_fake.tema_atual = tema_atual
+    app_fake.btn_tema = MagicMock()
+    app_fake._salvar_ini = MagicMock()
+
+    with patch("tradutor_rpg_gui.ctk.set_appearance_mode") as set_appearance_mode:
+        app_fake._alternar_tema()
+
+    assert app_fake.tema_atual == tema_esperado
+    set_appearance_mode.assert_called_once_with(tema_esperado)
+    app_fake.btn_tema.configure.assert_called_once_with(text=texto_botao)
+    app_fake._salvar_ini.assert_called_once_with()
+
+
+def test_log_ao_vivo_inclui_timestamp_em_cada_linha(app_fake):
+    app_fake.console = MagicMock()
+    app_fake._gravar_linha_arquivo_log = MagicMock()
+
+    TradutorRPGGui.log(app_fake, "Processando página 1\nPágina concluída")
+
+    texto = app_fake.console.insert.call_args.args[1]
+    linhas = texto.splitlines()
+    assert len(linhas) == 2
+    assert all(
+        re.match(r"^\d{2}/\d{2}/\d{2}\|\d{2}:\d{2}:\d{2} - ", linha)
+        for linha in linhas
+    )
+    assert linhas[0].endswith("Processando página 1")
+    assert linhas[1].endswith("Página concluída")
 
 
 # --- 1. Seleção de páginas ---
@@ -602,12 +642,14 @@ def test_carregar_e_salvar_ini(app_fake, tmp_path):
     app_fake.entry_pausa = MagicMock(get=MagicMock(return_value="5"))
     app_fake.entry_timeout = MagicMock(get=MagicMock(return_value="180"))
     app_fake.entry_paginas = MagicMock(get=MagicMock(return_value="1-10"))
+    app_fake.tema_atual = "light"
 
     app_fake._salvar_ini()
     lido = configparser.ConfigParser()
     lido.read(app_fake.arquivo_ini, encoding="utf-8")
     assert lido["CONFIG"]["tamanho_lote"] == "8"
     assert lido["CONFIG"]["modo_operacao"] == "texto"
+    assert lido["CONFIG"]["tema"] == "light"
     assert lido["CONFIG"]["prompt_texto"] == "Prompt texto custom"
 
 

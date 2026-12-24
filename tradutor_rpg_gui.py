@@ -54,6 +54,24 @@ ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
 ARQUIVO_INI = DIRETORIO_BASE / "tradutor_rpg_gui.ini"
+COR_TEXTO_SECUNDARIO = ("#5F6B73", "#A0A0A0")
+COR_TEXTO_AZUL = ("#1565C0", "#90CAF9")
+COR_TEXTO_VERDE = ("#00796B", "#80CBC4")
+COR_BOTAO_SECUNDARIO = ("#546E7A", "#455A64")
+COR_BOTAO_SECUNDARIO_HOVER = ("#455A64", "#263238")
+COR_BOTAO_AZUL = ("#1565C0", "#1565C0")
+COR_BOTAO_AZUL_HOVER = ("#0D47A1", "#0D47A1")
+COR_BOTAO_VERDE = ("#2E7D32", "#2E7D32")
+COR_BOTAO_VERDE_HOVER = ("#1B5E20", "#1B5E20")
+COR_BOTAO_ROXO = ("#7B1FA2", "#6A1B9A")
+COR_BOTAO_ROXO_HOVER = ("#4A148C", "#4A148C")
+COR_BOTAO_TEAL = ("#00897B", "#00695C")
+COR_BOTAO_TEAL_HOVER = ("#00695C", "#004D40")
+COR_BOTAO_CIANO = ("#00838F", "#00838F")
+COR_BOTAO_CIANO_HOVER = ("#006064", "#006064")
+COR_BOTAO_VERMELHO = ("#C62828", "#C62828")
+COR_BOTAO_VERMELHO_HOVER = ("#8E0000", "#8E0000")
+COR_FRAME_MODO = ("#E8EDF2", "#23272D")
 
 SELETOR_INPUT_ARQUIVO = 'input[type="file"]'
 URL_GEMINI = "https://gemini.google.com/app"
@@ -129,8 +147,8 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
             cabecalho,
             text="Abrir Pasta Raiz",
             width=120,
-            fg_color="#455a64",
-            hover_color="#263238",
+            fg_color=COR_BOTAO_SECUNDARIO,
+            hover_color=COR_BOTAO_SECUNDARIO_HOVER,
             command=lambda: self._abrir_no_explorador(self.pasta_saida),
         ).pack(side="right")
 
@@ -143,7 +161,7 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
             ctk.CTkLabel(
                 scroll_frame,
                 text="Nenhuma obra concluída encontrada ainda.",
-                text_color="#a0a0a0",
+                text_color=COR_TEXTO_SECUNDARIO,
                 font=ctk.CTkFont(size=13),
             ).pack(pady=40)
             return
@@ -169,7 +187,7 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
             ctk.CTkLabel(
                 info_frame,
                 text=subtitulo,
-                text_color="#90caf9",
+                text_color=COR_TEXTO_AZUL,
                 font=ctk.CTkFont(size=11),
                 anchor="w",
             ).pack(fill="x")
@@ -178,8 +196,8 @@ class JanelaLivrosTraduzidos(ctk.CTkToplevel):
                 card,
                 text="📂 Abrir Pasta",
                 width=115,
-                fg_color="#1565c0",
-                hover_color="#0d47a1",
+                fg_color=COR_BOTAO_AZUL,
+                hover_color=COR_BOTAO_AZUL_HOVER,
                 command=lambda p=pasta: self._abrir_no_explorador(p),
             ).pack(side="right", padx=12, pady=8)
 
@@ -264,12 +282,12 @@ class JanelaFuncoesTexto(ctk.CTkToplevel):
         ctk.CTkButton(
             self,
             text="Criar/continuar Rosetta Stone",
-            fg_color="#00695c",
-            hover_color="#004d40",
+            fg_color=COR_BOTAO_TEAL,
+            hover_color=COR_BOTAO_TEAL_HOVER,
             command=lambda: self._executar(callback_analisar),
         ).pack(fill="x", padx=24, pady=6)
 
-        ctk.CTkButton(self, text="Fechar", fg_color="#455a64", command=self.destroy).pack(
+        ctk.CTkButton(self, text="Fechar", fg_color=COR_BOTAO_SECUNDARIO, command=self.destroy).pack(
             anchor="e", padx=24, pady=(8, 14)
         )
 
@@ -313,12 +331,12 @@ class JanelaRevisarGlossario(ctk.CTkToplevel):
             botoes,
             text="Salvar opção de glossário",
             width=210,
-            fg_color="#00695c",
-            hover_color="#004d40",
+            fg_color=COR_BOTAO_TEAL,
+            hover_color=COR_BOTAO_TEAL_HOVER,
             command=self._confirmar,
         ).pack(side="right", padx=(6, 0))
         ctk.CTkButton(
-            botoes, text="Cancelar", width=100, fg_color="#455a64", command=self.destroy
+            botoes, text="Cancelar", width=100, fg_color=COR_BOTAO_SECUNDARIO, command=self.destroy
         ).pack(side="right")
 
     def _confirmar(self):
@@ -386,8 +404,8 @@ class JanelaReprocessarPDF(ctk.CTkToplevel):
             frame_btns,
             text=texto_botao,
             width=205,
-            fg_color="#00838f",
-            hover_color="#006064",
+            fg_color=COR_BOTAO_CIANO,
+            hover_color=COR_BOTAO_CIANO_HOVER,
             command=self._confirmar,
         ).pack(side="left", padx=6)
 
@@ -395,8 +413,8 @@ class JanelaReprocessarPDF(ctk.CTkToplevel):
             frame_btns,
             text="Cancelar",
             width=90,
-            fg_color="#455a64",
-            hover_color="#263238",
+            fg_color=COR_BOTAO_SECUNDARIO,
+            hover_color=COR_BOTAO_SECUNDARIO_HOVER,
             command=self.destroy,
         ).pack(side="left", padx=6)
 
@@ -430,6 +448,9 @@ class TradutorRPGGui(ctk.CTk):
         self.resizable(True, True)
 
         self.config_ini = self._carregar_ou_criar_ini()
+        tema_configurado = self.config_ini["CONFIG"].get("tema", "dark").strip().lower()
+        self.tema_atual = tema_configurado if tema_configurado in ("light", "dark") else "dark"
+        ctk.set_appearance_mode(self.tema_atual)
         self.prompts_por_livro = self._carregar_prompts_por_livro()
 
         self.pasta_pdf = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf"]).resolve()
@@ -499,6 +520,7 @@ class TradutorRPGGui(ctk.CTk):
             "timeout_segundos": "240",
             "paginas": "todas",
             "modo_operacao": "imagem",
+            "tema": "dark",
             "prompt_imagem": prompt_legado,
             "prompt_texto": PROMPT_TEXTO_PADRAO,
         })
@@ -679,6 +701,7 @@ class TradutorRPGGui(ctk.CTk):
         self.config_ini["CONFIG"]["timeout_segundos"] = self.entry_timeout.get().strip() or "240"
         self.config_ini["CONFIG"]["paginas"] = self.entry_paginas.get().strip() or "todas"
         self.config_ini["CONFIG"]["modo_operacao"] = self.modo_atual
+        self.config_ini["CONFIG"]["tema"] = self.tema_atual
         nome_livro = self._nome_livro_selecionado()
         if not self._obter_prompt_associado(nome_livro, "imagem") and not self.opcao_prompt_glossario_ativa:
             self.config_ini["CONFIG"]["prompt_imagem"] = self.prompt_imagem_atual
@@ -686,6 +709,13 @@ class TradutorRPGGui(ctk.CTk):
             self.config_ini["CONFIG"]["prompt_texto"] = self.prompt_texto_atual
         with open(self.arquivo_ini, "w", encoding="utf-8") as f:
             self.config_ini.write(f)
+
+    def _alternar_tema(self):
+        self.tema_atual = "light" if self.tema_atual == "dark" else "dark"
+        ctk.set_appearance_mode(self.tema_atual)
+        texto_tema = "🌙 Tema escuro" if self.tema_atual == "light" else "☀️ Tema claro"
+        self.btn_tema.configure(text=texto_tema)
+        self._salvar_ini()
 
     def _ao_alternar_modo_switch(self):
         """Alterna entre Modo Imagem (PNG) e Modo Texto (.txt Original + PT-BR) trocando o prompt exibido."""
@@ -695,7 +725,7 @@ class TradutorRPGGui(ctk.CTk):
             self.modo_atual = "texto"
             self.lbl_modo_ativo.configure(
                 text="📝 Modo Ativo: Extrair Texto (.txt Original + PT-BR)",
-                text_color="#80cbc4",
+                text_color=COR_TEXTO_VERDE,
             )
             self.lbl_titulo_prompt.configure(text="Prompt de Extração e Tradução em Texto (.txt):")
             prompt_exibir = self.prompt_texto_atual
@@ -703,7 +733,7 @@ class TradutorRPGGui(ctk.CTk):
             self.modo_atual = "imagem"
             self.lbl_modo_ativo.configure(
                 text="🖼️ Modo Ativo: Gerar Páginas Traduzidas (Imagem PNG)",
-                text_color="#90caf9",
+                text_color=COR_TEXTO_AZUL,
             )
             self.lbl_titulo_prompt.configure(text="Prompt de Tradução Visual (Imagem):")
             prompt_exibir = self.prompt_imagem_atual
@@ -741,25 +771,34 @@ class TradutorRPGGui(ctk.CTk):
             frame_arquivos, text="Selecionar PDF...", width=125, command=self._escolher_e_copiar_pdf
         )
         self.btn_escolher_pdf.grid(row=0, column=2, padx=10, pady=(10, 4))
+
+        texto_tema = "🌙 Tema escuro" if self.tema_atual == "light" else "☀️ Tema claro"
+        self.btn_tema = ctk.CTkButton(
+            frame_arquivos,
+            text=texto_tema,
+            width=120,
+            command=self._alternar_tema,
+        )
+        self.btn_tema.grid(row=0, column=3, padx=(0, 10), pady=(10, 4))
         frame_arquivos.grid_columnconfigure(1, weight=1)
 
         self.lbl_info_paginas_pdf = ctk.CTkLabel(
             frame_arquivos,
             text="Total de páginas do PDF: 0",
-            text_color="#90caf9",
+            text_color=COR_TEXTO_AZUL,
             font=ctk.CTkFont(size=12, weight="bold"),
             anchor="w",
         )
-        self.lbl_info_paginas_pdf.grid(row=1, column=0, columnspan=3, padx=10, pady=(0, 1), sticky="w")
+        self.lbl_info_paginas_pdf.grid(row=1, column=0, columnspan=4, padx=10, pady=(0, 1), sticky="w")
 
         self.lbl_progresso_paginas = ctk.CTkLabel(
             frame_arquivos,
             text="Páginas processadas: Texto [ 0 / 0 ]  |  Imagens [ 0 / 0 ]",
-            text_color="#80cbc4",
+            text_color=COR_TEXTO_VERDE,
             font=ctk.CTkFont(size=12, weight="bold"),
             anchor="w",
         )
-        self.lbl_progresso_paginas.grid(row=2, column=0, columnspan=3, padx=10, pady=(0, 2), sticky="w")
+        self.lbl_progresso_paginas.grid(row=2, column=0, columnspan=4, padx=10, pady=(0, 2), sticky="w")
 
         info_pastas = (
             f"Originais: {self.config_ini['PASTAS']['pasta_original']}  |  "
@@ -767,9 +806,9 @@ class TradutorRPGGui(ctk.CTk):
             f"PDFs Prontos: {self.config_ini['PASTAS']['pasta_pdf_concluidos']}"
         )
         ctk.CTkLabel(
-            frame_arquivos, text=info_pastas, text_color="#a0a0a0",
+            frame_arquivos, text=info_pastas, text_color=COR_TEXTO_SECUNDARIO,
             font=ctk.CTkFont(size=11), anchor="w"
-        ).grid(row=3, column=0, columnspan=3, padx=10, pady=(0, 8), sticky="w")
+        ).grid(row=3, column=0, columnspan=4, padx=10, pady=(0, 8), sticky="w")
 
         frame_config = ctk.CTkFrame(self)
         frame_config.pack(fill="x", padx=20, pady=5)
@@ -801,13 +840,13 @@ class TradutorRPGGui(ctk.CTk):
             frame_config,
             text="Todas",
             width=70,
-            fg_color="#455a64",
-            hover_color="#263238",
+            fg_color=COR_BOTAO_SECUNDARIO,
+            hover_color=COR_BOTAO_SECUNDARIO_HOVER,
             command=self._definir_todas_paginas,
         ).grid(row=1, column=4, padx=5, pady=(5, 5), sticky="w")
 
         # Barra do Switch de Modo (Imagem vs. Texto .txt)
-        frame_modo = ctk.CTkFrame(frame_config, fg_color="#23272d")
+        frame_modo = ctk.CTkFrame(frame_config, fg_color=COR_FRAME_MODO)
         frame_modo.grid(row=2, column=0, columnspan=6, padx=10, pady=(6, 4), sticky="ew")
 
         self.var_switch_texto = ctk.IntVar(value=1 if self.modo_atual == "texto" else 0)
@@ -817,7 +856,7 @@ class TradutorRPGGui(ctk.CTk):
             variable=self.var_switch_texto,
             onvalue=1,
             offvalue=0,
-            progress_color="#00897b",
+            progress_color=COR_BOTAO_TEAL,
             font=ctk.CTkFont(weight="bold"),
             command=self._ao_alternar_modo_switch,
         )
@@ -830,7 +869,7 @@ class TradutorRPGGui(ctk.CTk):
             variable=self.var_switch_spread,
             onvalue=1,
             offvalue=0,
-            progress_color="#1565c0",
+            progress_color=COR_BOTAO_AZUL,
             font=ctk.CTkFont(weight="bold"),
         )
         self.switch_spread.pack(side="right", padx=(10, 12), pady=7)
@@ -840,7 +879,7 @@ class TradutorRPGGui(ctk.CTk):
             if self.modo_atual == "texto"
             else "🖼️ Modo Ativo: Gerar Páginas Traduzidas (Imagem PNG)"
         )
-        cor_modo_inicial = "#80cbc4" if self.modo_atual == "texto" else "#90caf9"
+        cor_modo_inicial = COR_TEXTO_VERDE if self.modo_atual == "texto" else COR_TEXTO_AZUL
 
         self.lbl_modo_ativo = ctk.CTkLabel(
             frame_modo,
@@ -892,43 +931,43 @@ class TradutorRPGGui(ctk.CTk):
         frame_botoes.pack(fill="x", padx=20, pady=8)
 
         self.btn_iniciar = ctk.CTkButton(
-            frame_botoes, text="▶ Iniciar", width=105, fg_color="#2e7d32", hover_color="#1b5e20",
+            frame_botoes, text="▶ Iniciar", width=105, fg_color=COR_BOTAO_VERDE, hover_color=COR_BOTAO_VERDE_HOVER,
             font=ctk.CTkFont(weight="bold"), state="disabled", command=self.iniciar_thread
         )
         self.btn_iniciar.pack(side="left", padx=(0, 5))
 
         self.btn_confirmar_login = ctk.CTkButton(
-            frame_botoes, text="✔ Já fiz Login", width=110, fg_color="#1565c0", hover_color="#0d47a1",
+            frame_botoes, text="✔ Já fiz Login", width=110, fg_color=COR_BOTAO_AZUL, hover_color=COR_BOTAO_AZUL_HOVER,
             state="disabled", command=self.confirmar_login
         )
         self.btn_confirmar_login.pack(side="left", padx=5)
 
         self.btn_livros_prontos = ctk.CTkButton(
-            frame_botoes, text="📚 Traduzidos", width=115, fg_color="#455a64", hover_color="#263238",
+            frame_botoes, text="📚 Traduzidos", width=115, fg_color=COR_BOTAO_SECUNDARIO, hover_color=COR_BOTAO_SECUNDARIO_HOVER,
             command=self._abrir_janela_traduzidos
         )
         self.btn_livros_prontos.pack(side="left", padx=5)
 
         self.btn_gerar_pdf_a4 = ctk.CTkButton(
-            frame_botoes, text="📄 PDF A4", width=95, fg_color="#6a1b9a", hover_color="#4a148c",
+            frame_botoes, text="📄 PDF A4", width=95, fg_color=COR_BOTAO_ROXO, hover_color=COR_BOTAO_ROXO_HOVER,
             command=self._selecionar_pasta_e_gerar_pdf_a4
         )
         self.btn_gerar_pdf_a4.pack(side="left", padx=5)
 
         self.btn_funcoes_texto = ctk.CTkButton(
-            frame_botoes, text="📝 Funções de texto", width=145, fg_color="#00695c", hover_color="#004d40",
+            frame_botoes, text="📝 Funções de texto", width=145, fg_color=COR_BOTAO_TEAL, hover_color=COR_BOTAO_TEAL_HOVER,
             command=self._abrir_funcoes_texto
         )
         self.btn_funcoes_texto.pack(side="left", padx=5)
 
         self.btn_reprocessar_pdf = ctk.CTkButton(
-            frame_botoes, text="🔄 Reprocessar PDF", width=130, fg_color="#00838f", hover_color="#006064",
+            frame_botoes, text="🔄 Reprocessar PDF", width=130, fg_color=COR_BOTAO_CIANO, hover_color=COR_BOTAO_CIANO_HOVER,
             command=self._abrir_modal_reprocessar_pdf
         )
         self.btn_reprocessar_pdf.pack(side="left", padx=5)
 
         self.btn_parar = ctk.CTkButton(
-            frame_botoes, text="⏹ Parar", width=85, fg_color="#c62828", hover_color="#8e0000",
+            frame_botoes, text="⏹ Parar", width=85, fg_color=COR_BOTAO_VERMELHO, hover_color=COR_BOTAO_VERMELHO_HOVER,
             state="disabled", command=self.parar_execucao
         )
         self.btn_parar.pack(side="right")
@@ -1821,10 +1860,13 @@ class TradutorRPGGui(ctk.CTk):
     def log(self, mensagem):
         texto = str(mensagem)
         self._gravar_linha_arquivo_log(texto)
+        timestamp = datetime.now().strftime("%d/%m/%y|%H:%M:%S")
+        linhas = texto.strip("\n").splitlines() or [""]
+        texto_tela = "\n".join(f"{timestamp} - {linha}" for linha in linhas)
 
         def _append():
             self.console.configure(state="normal")
-            self.console.insert("end", texto + "\n")
+            self.console.insert("end", texto_tela + "\n")
             self.console.see("end")
             self.console.configure(state="disabled")
         self.after(0, _append)
