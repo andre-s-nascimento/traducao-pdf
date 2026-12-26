@@ -346,6 +346,30 @@ def test_analise_glossario_pode_continuar_do_lote_salvo(app_fake, tmp_path):
     ]
 
 
+def test_resposta_terminologia_exige_tres_leituras_estaveis_consecutivas():
+    respostas = MagicMock()
+    respostas.count.return_value = 1
+    respostas.last.inner_text.side_effect = ["Termo", "Termo", "Mudou", "Mudou", "Mudou", "Mudou"]
+    texto_anterior = ""
+    leituras_estaveis = 0
+
+    for _ in range(5):
+        texto_anterior, leituras_estaveis, resposta = (
+            TradutorRPGGui._atualizar_resposta_estavel_terminologia(
+                respostas, 0, texto_anterior, leituras_estaveis
+            )
+        )
+        assert resposta is None
+
+    texto_anterior, leituras_estaveis, resposta = (
+        TradutorRPGGui._atualizar_resposta_estavel_terminologia(
+            respostas, 0, texto_anterior, leituras_estaveis
+        )
+    )
+
+    assert resposta == "Mudou"
+
+
 def test_mesclar_glossario_prompt_adiciona_e_atualiza_bloco():
     prompt = "Traduza a página mantendo a arte."
     prompt = TradutorRPGGui._mesclar_glossario_prompt(prompt, "skill = perícia")
@@ -619,6 +643,15 @@ def test_carregar_prompts_por_livro_rejeita_json_invalido(app_fake, tmp_path):
     app_fake.arquivo_prompts.write_text("{ inválido", encoding="utf-8")
 
     with pytest.raises(ValueError, match="Não foi possível carregar"):
+        app_fake._carregar_prompts_por_livro()
+
+
+@pytest.mark.parametrize("conteudo", ['[]', '{"imagem":{"Livro":42}}'])
+def test_carregar_prompts_por_livro_rejeita_tipos_invalidos(app_fake, tmp_path, conteudo):
+    app_fake.arquivo_prompts = tmp_path / "prompts_por_livro.json"
+    app_fake.arquivo_prompts.write_text(conteudo, encoding="utf-8")
+
+    with pytest.raises(TypeError):
         app_fake._carregar_prompts_por_livro()
 
 
