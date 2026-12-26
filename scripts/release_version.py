@@ -12,15 +12,7 @@ CHANGELOG_START = "<!-- RELEASE_CHANGELOG:START -->"
 CHANGELOG_END = "<!-- RELEASE_CHANGELOG:END -->"
 
 
-def _parse_conventional_commit_header(header: str) -> tuple[str, bool] | None:
-    prefix, separator, subject = header.partition(":")
-    if not separator or not subject or not subject[0].isspace() or not subject.strip():
-        return None
-
-    is_breaking = prefix.endswith("!")
-    if is_breaking:
-        prefix = prefix[:-1]
-
+def _parse_commit_type(prefix: str) -> str | None:
     if prefix.startswith("("):
         if not prefix.endswith(")"):
             return None
@@ -35,6 +27,21 @@ def _parse_conventional_commit_header(header: str) -> tuple[str, bool] | None:
             return None
 
     if not commit_type.isascii() or not commit_type.isalpha():
+        return None
+    return commit_type
+
+
+def _parse_conventional_commit_header(header: str) -> tuple[str, bool] | None:
+    prefix, separator, subject = header.partition(":")
+    if not separator or not subject or not subject[0].isspace() or not subject.strip():
+        return None
+
+    is_breaking = prefix.endswith("!")
+    if is_breaking:
+        prefix = prefix[:-1]
+
+    commit_type = _parse_commit_type(prefix)
+    if commit_type is None:
         return None
     return commit_type, is_breaking
 
