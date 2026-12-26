@@ -144,7 +144,7 @@ Para encerrar a instância desse executável e recompilar em um único passo no 
 
 ## 📥 Versões e Releases
 
-**Versão atual:** `1.1.0`
+**Versão atual:** `1.1.1`
 
 Cada push para `main` executa os testes, prepara os pacotes Windows e publica um GitHub Release:
 
@@ -190,6 +190,10 @@ prompt_texto = Extraia todo o texto desta página anexada na língua original e 
 ## Changelog
 
 <!-- RELEASE_CHANGELOG:START -->
+
+### 1.1.1 — 2026-12-26
+- Merge pull request #2 from andre-s-nascimento/fix/refatorar-alertas-ruff-sonar
+- fix: resolve lint and complexity warnings
 
 ### 1.1.0 — 2026-12-24
 - feat: tema claro/escuro - log com timestamp
