@@ -74,6 +74,7 @@ COR_BOTAO_VERMELHO_HOVER = ("#8E0000", "#8E0000")
 COR_FRAME_MODO = ("#E8EDF2", "#23272D")
 
 SELETOR_INPUT_ARQUIVO = 'input[type="file"]'
+SELETOR_CAIXA_TEXTO = 'div[contenteditable="true"], rich-textarea div[role="textbox"]'
 URL_GEMINI = "https://gemini.google.com/app"
 PADRAO_GLOB_PDF = "*.pdf"
 SELETOR_RESPOSTA_MODELO = "message-content, model-response"
@@ -553,7 +554,7 @@ class TradutorRPGGui(ctk.CTk):
             raise ValueError(f"Não foi possível carregar '{self.arquivo_prompts.name}': {erro}") from erro
 
         if not isinstance(dados, dict):
-            raise ValueError(f"O arquivo '{self.arquivo_prompts.name}' precisa conter um objeto JSON.")
+            raise TypeError(f"O arquivo '{self.arquivo_prompts.name}' precisa conter um objeto JSON.")
 
         resultado: dict[str, dict[str, str]] = {"imagem": {}, "texto": {}}
         for modo in resultado:
@@ -562,7 +563,7 @@ class TradutorRPGGui(ctk.CTk):
                 not isinstance(nome, str) or not isinstance(prompt, str)
                 for nome, prompt in prompts_modo.items()
             ):
-                raise ValueError(f"A seção '{modo}' em '{self.arquivo_prompts.name}' está inválida.")
+                raise TypeError(f"A seção '{modo}' em '{self.arquivo_prompts.name}' está inválida.")
             resultado[modo] = prompts_modo
         return resultado
 
@@ -1477,75 +1478,100 @@ class TradutorRPGGui(ctk.CTk):
             self._iniciar_analise_terminologia,
         )
 
+    def _selecionar_par_txt_terminologia(self) -> tuple[Path, Path] | None:
+        par_txt = self._localizar_par_txt_livro(self._nome_livro_selecionado())
+        if par_txt is not None:
+            return par_txt
+
+        arquivo_escolhido = filedialog.askopenfilename(
+            title="Selecione um dos arquivos -org.txt ou -ptbr.txt",
+            initialdir=str(self.pasta_saida),
+            filetypes=[("Arquivos de texto", "*.txt")],
+        )
+        if not arquivo_escolhido:
+            return None
+
+        par_org, par_ptbr = self._localizar_par_txt(Path(arquivo_escolhido))
+        if par_org is None or par_ptbr is None:
+            messagebox.showerror(
+                "Par de textos não encontrado",
+                "Escolha um arquivo terminado em -org.txt ou -ptbr.txt e mantenha os dois arquivos do livro na mesma pasta.",
+            )
+            return None
+        return par_org, par_ptbr
+
+    def _resolver_progresso_glossario(
+        self,
+        nome_livro: str,
+        progresso: dict,
+        fingerprint: str,
+        paginas: list[tuple[str, str, str]],
+    ) -> tuple[dict | None, bool]:
+        if not self._validar_progresso_glossario(progresso, fingerprint, paginas):
+            reiniciar = messagebox.askyesno(
+                "Arquivos alterados",
+                "Os TXT foram alterados desde o último checkpoint ou ele está inválido. "
+                "Deseja descartar o progresso e começar novamente?",
+            )
+            return (None, True) if reiniciar else (None, False)
+
+        proxima_pagina = progresso["proxima_pagina"]
+        escolha = messagebox.askyesnocancel(
+            "Progresso de análise encontrado",
+            f"Há um checkpoint de '{nome_livro}': {proxima_pagina} de {len(paginas)} "
+            "páginas analisadas.\n\nSim: continuar. Não: recomeçar. Cancelar: voltar.",
+        )
+        if escolha is None:
+            return None, False
+        if escolha is False:
+            return None, True
+        if progresso["status"] == "revisar":
+            JanelaRevisarGlossario(
+                self,
+                nome_livro,
+                progresso["resultado_final"],
+                self._salvar_glossario_como_opcao,
+            )
+            return None, False
+        return progresso, True
+
+    def _preparar_analise_terminologia(
+        self, par_org: Path, par_ptbr: Path
+    ) -> tuple[str, list[tuple[str, str, str]], dict, int, int] | None:
+        nome_livro = par_org.name.removesuffix(SUFIXO_TXT_ORIGINAL)
+        paginas, paginas_sem_par = self._obter_paginas_pareadas_terminologia(par_org, par_ptbr)
+        fingerprint = self._fingerprint_par_txt(par_org, par_ptbr)
+        timeout_analise = max(600, int(self.entry_timeout.get()) * 3)
+        dados_progresso = self._carregar_progresso_glossario()
+        progresso = dados_progresso["livros"].get(nome_livro.casefold())
+
+        if progresso is not None:
+            progresso, continuar = self._resolver_progresso_glossario(
+                nome_livro, progresso, fingerprint, paginas
+            )
+            if not continuar:
+                return None
+        if progresso is None:
+            progresso = self._criar_progresso_glossario(fingerprint, paginas)
+        self._salvar_progresso_glossario(nome_livro, progresso)
+        return nome_livro, paginas, progresso, timeout_analise, paginas_sem_par
+
     def _iniciar_analise_terminologia(self):
         if self.rodando:
             messagebox.showwarning("Processo em andamento", "Aguarde o processo atual terminar antes de analisar os termos.")
             return
 
-        par_txt = self._localizar_par_txt_livro(self._nome_livro_selecionado())
+        par_txt = self._selecionar_par_txt_terminologia()
         if par_txt is None:
-            arquivo_escolhido = filedialog.askopenfilename(
-                title="Selecione um dos arquivos -org.txt ou -ptbr.txt",
-                initialdir=str(self.pasta_saida),
-                filetypes=[("Arquivos de texto", "*.txt")],
-            )
-            if not arquivo_escolhido:
-                return
-            par_org, par_ptbr = self._localizar_par_txt(Path(arquivo_escolhido))
-            if par_org is None or par_ptbr is None:
-                messagebox.showerror(
-                    "Par de textos não encontrado",
-                    "Escolha um arquivo terminado em -org.txt ou -ptbr.txt e mantenha os dois arquivos do livro na mesma pasta.",
-                )
-                return
-            par_txt = par_org, par_ptbr
-
-        par_org, par_ptbr = par_txt
-        nome_livro = par_org.name.removesuffix(SUFIXO_TXT_ORIGINAL)
+            return
         try:
-            paginas, paginas_sem_par = self._obter_paginas_pareadas_terminologia(par_org, par_ptbr)
-            fingerprint = self._fingerprint_par_txt(par_org, par_ptbr)
-            timeout_analise = max(600, int(self.entry_timeout.get()) * 3)
-            dados_progresso = self._carregar_progresso_glossario()
-            progresso = dados_progresso["livros"].get(nome_livro.casefold())
-
-            if progresso is not None:
-                if not self._validar_progresso_glossario(progresso, fingerprint, paginas):
-                    reiniciar = messagebox.askyesno(
-                        "Arquivos alterados",
-                        "Os TXT foram alterados desde o último checkpoint ou ele está inválido. "
-                        "Deseja descartar o progresso e começar novamente?",
-                    )
-                    if not reiniciar:
-                        return
-                    progresso = None
-                else:
-                    total_paginas = len(paginas)
-                    proxima_pagina = progresso["proxima_pagina"]
-                    escolha = messagebox.askyesnocancel(
-                        "Progresso de análise encontrado",
-                        f"Há um checkpoint de '{nome_livro}': {proxima_pagina} de {total_paginas} "
-                        "páginas analisadas.\n\nSim: continuar. Não: recomeçar. Cancelar: voltar.",
-                    )
-                    if escolha is None:
-                        return
-                    if escolha is False:
-                        progresso = None
-                    elif progresso["status"] == "revisar":
-                        JanelaRevisarGlossario(
-                            self,
-                            nome_livro,
-                            progresso["resultado_final"],
-                            self._salvar_glossario_como_opcao,
-                        )
-                        return
-
-            if progresso is None:
-                progresso = self._criar_progresso_glossario(fingerprint, paginas)
-            self._salvar_progresso_glossario(nome_livro, progresso)
+            analise = self._preparar_analise_terminologia(*par_txt)
         except (OSError, ValueError) as erro:
             messagebox.showerror("Não foi possível preparar a análise", str(erro))
             return
+        if analise is None:
+            return
+        nome_livro, paginas, progresso, timeout_analise, paginas_sem_par = analise
 
         self.rodando = True
         self.evento_login.clear()
@@ -2179,6 +2205,23 @@ class TradutorRPGGui(ctk.CTk):
         self._tocar_alerta_sonoro(tipo="login")
         self.evento_login.wait()
 
+    @staticmethod
+    def _atualizar_resposta_estavel_terminologia(
+        respostas, respostas_antes: int, texto_anterior: str, leituras_estaveis: int
+    ) -> tuple[str, int, str | None]:
+        if respostas.count() <= respostas_antes:
+            return texto_anterior, leituras_estaveis, None
+
+        texto_atual = respostas.last.inner_text(timeout=5000).strip()
+        if texto_atual and texto_atual == texto_anterior:
+            leituras_estaveis += 1
+            if leituras_estaveis >= 3:
+                return texto_anterior, leituras_estaveis, texto_atual
+        else:
+            texto_anterior = texto_atual
+            leituras_estaveis = 0
+        return texto_anterior, leituras_estaveis, None
+
     def _aguardar_resposta_terminologia(self, page, respostas_antes: int, timeout_segundos: int) -> str:
         respostas = page.locator(SELETOR_RESPOSTA_MODELO)
         texto_anterior = ""
@@ -2192,15 +2235,13 @@ class TradutorRPGGui(ctk.CTk):
             if aviso_limite:
                 raise RuntimeError(f"LIMITE_LLM_DETECTADO: '{aviso_limite}'")
 
-            if respostas.count() > respostas_antes:
-                texto_atual = respostas.last.inner_text(timeout=5000).strip()
-                if texto_atual and texto_atual == texto_anterior:
-                    leituras_estaveis += 1
-                    if leituras_estaveis >= 3:
-                        return texto_atual
-                else:
-                    texto_anterior = texto_atual
-                    leituras_estaveis = 0
+            texto_anterior, leituras_estaveis, resposta = (
+                self._atualizar_resposta_estavel_terminologia(
+                    respostas, respostas_antes, texto_anterior, leituras_estaveis
+                )
+            )
+            if resposta is not None:
+                return resposta
             time.sleep(2)
 
         raise TimeoutError(f"Timeout de {timeout_segundos}s aguardando a análise de terminologia do Gemini.")
@@ -2208,9 +2249,7 @@ class TradutorRPGGui(ctk.CTk):
     def _consultar_gemini_terminologia(self, page, prompt: str, timeout_segundos: int) -> str:
         page.goto(URL_GEMINI, wait_until="domcontentloaded")
         time.sleep(3)
-        caixa_texto = page.locator(
-            'div[contenteditable="true"], rich-textarea div[role="textbox"]'
-        ).first
+        caixa_texto = page.locator(SELETOR_CAIXA_TEXTO).first
         caixa_texto.wait_for(state="visible", timeout=15000)
         if not self.rodando:
             return ""
@@ -2219,6 +2258,91 @@ class TradutorRPGGui(ctk.CTk):
         caixa_texto.fill(prompt)
         caixa_texto.press("Enter")
         return self._aguardar_resposta_terminologia(page, respostas_antes, timeout_segundos)
+
+    def _analisar_lotes_terminologia(
+        self,
+        page,
+        nome_livro: str,
+        paginas: list[tuple[str, str, str]],
+        progresso: dict,
+        timeout_segundos: int,
+    ) -> bool:
+        total_lotes = len(self._dividir_paginas_terminologia(paginas))
+        for inicio in range(
+            progresso["proxima_pagina"],
+            len(paginas),
+            GLOSSARIO_PAGINAS_POR_LOTE,
+        ):
+            if not self.rodando:
+                self.atualizar_status(
+                    f"Análise interrompida. Continue pelo botão Funções de texto ({nome_livro})."
+                )
+                return False
+
+            lote = paginas[inicio:inicio + GLOSSARIO_PAGINAS_POR_LOTE]
+            numero_lote = inicio // GLOSSARIO_PAGINAS_POR_LOTE + 1
+            self.atualizar_status(
+                f"Analisando lote {numero_lote}/{total_lotes} de {nome_livro}..."
+            )
+            self.log(
+                f"[ANÁLISE DE TERMOS] Lote {numero_lote}/{total_lotes}: "
+                f"{lote[0][0]} até {lote[-1][0]}."
+            )
+            prompt_lote = self._construir_prompt_lote_terminologia(
+                lote, numero_lote, total_lotes
+            )
+            sugestoes = self._consultar_gemini_terminologia(
+                page, prompt_lote, timeout_segundos
+            )
+            if not self.rodando:
+                self.atualizar_status(
+                    f"Análise interrompida. O lote atual será refeito ao continuar ({nome_livro})."
+                )
+                self.log(
+                    "[ANÁLISE DE TERMOS] Interrompida; os lotes concluídos estão salvos "
+                    "e o lote atual será refeito ao continuar."
+                )
+                return False
+            if not sugestoes:
+                raise RuntimeError(f"O Gemini não retornou sugestões para o lote {numero_lote}.")
+
+            progresso["resultados_lotes"].append(
+                {
+                    "paginas": [pagina for pagina, _, _ in lote],
+                    "sugestoes": sugestoes,
+                }
+            )
+            progresso["proxima_pagina"] = inicio + len(lote)
+            progresso["status"] = "analisando"
+            self._salvar_progresso_glossario(nome_livro, progresso)
+            self.log(
+                f"  -> Progresso salvo: {progresso['proxima_pagina']} de {len(paginas)} páginas."
+            )
+
+        if not self.rodando:
+            self.atualizar_status(
+                f"Análise interrompida. Continue pelo botão Funções de texto ({nome_livro})."
+            )
+            return False
+        return True
+
+    def _consolidar_analise_terminologia(
+        self,
+        page,
+        nome_livro: str,
+        progresso: dict,
+        timeout_segundos: int,
+    ) -> str:
+        progresso["status"] = "consolidando"
+        self._salvar_progresso_glossario(nome_livro, progresso)
+        self.atualizar_status(f"Consolidando os termos analisados: {nome_livro}...")
+        self.log("[ANÁLISE DE TERMOS] Consolidando os resultados dos lotes...")
+        prompt_consolidacao = self._construir_prompt_consolidacao_terminologia(
+            progresso["resultados_lotes"]
+        )
+        return self._consultar_gemini_terminologia(
+            page, prompt_consolidacao, timeout_segundos
+        )
 
     def _executar_analise_terminologia(
         self,
@@ -2244,73 +2368,13 @@ class TradutorRPGGui(ctk.CTk):
                         )
                         return
 
-                    total_lotes = len(self._dividir_paginas_terminologia(paginas))
-                    for inicio in range(
-                        progresso["proxima_pagina"],
-                        len(paginas),
-                        GLOSSARIO_PAGINAS_POR_LOTE,
+                    if not self._analisar_lotes_terminologia(
+                        page, nome_livro, paginas, progresso, timeout_segundos
                     ):
-                        if not self.rodando:
-                            self.atualizar_status(
-                                f"Análise interrompida. Continue pelo botão Funções de texto ({nome_livro})."
-                            )
-                            return
-
-                        lote = paginas[inicio:inicio + GLOSSARIO_PAGINAS_POR_LOTE]
-                        numero_lote = inicio // GLOSSARIO_PAGINAS_POR_LOTE + 1
-                        self.atualizar_status(
-                            f"Analisando lote {numero_lote}/{total_lotes} de {nome_livro}..."
-                        )
-                        self.log(
-                            f"[ANÁLISE DE TERMOS] Lote {numero_lote}/{total_lotes}: "
-                            f"{lote[0][0]} até {lote[-1][0]}."
-                        )
-                        prompt_lote = self._construir_prompt_lote_terminologia(
-                            lote, numero_lote, total_lotes
-                        )
-                        sugestoes = self._consultar_gemini_terminologia(
-                            page, prompt_lote, timeout_segundos
-                        )
-                        if not self.rodando:
-                            self.atualizar_status(
-                                f"Análise interrompida. O lote atual será refeito ao continuar ({nome_livro})."
-                            )
-                            self.log(
-                                "[ANÁLISE DE TERMOS] Interrompida; os lotes concluídos estão salvos "
-                                "e o lote atual será refeito ao continuar."
-                            )
-                            return
-                        if not sugestoes:
-                            raise RuntimeError(f"O Gemini não retornou sugestões para o lote {numero_lote}.")
-
-                        progresso["resultados_lotes"].append(
-                            {
-                                "paginas": [pagina for pagina, _, _ in lote],
-                                "sugestoes": sugestoes,
-                            }
-                        )
-                        progresso["proxima_pagina"] = inicio + len(lote)
-                        progresso["status"] = "analisando"
-                        self._salvar_progresso_glossario(nome_livro, progresso)
-                        self.log(
-                            f"  -> Progresso salvo: {progresso['proxima_pagina']} de {len(paginas)} páginas."
-                        )
-
-                    if not self.rodando:
-                        self.atualizar_status(
-                            f"Análise interrompida. Continue pelo botão Funções de texto ({nome_livro})."
-                        )
                         return
 
-                    progresso["status"] = "consolidando"
-                    self._salvar_progresso_glossario(nome_livro, progresso)
-                    self.atualizar_status(f"Consolidando os termos analisados: {nome_livro}...")
-                    self.log("[ANÁLISE DE TERMOS] Consolidando os resultados dos lotes...")
-                    prompt_consolidacao = self._construir_prompt_consolidacao_terminologia(
-                        progresso["resultados_lotes"]
-                    )
-                    resultado_final = self._consultar_gemini_terminologia(
-                        page, prompt_consolidacao, timeout_segundos
+                    resultado_final = self._consolidar_analise_terminologia(
+                        page, nome_livro, progresso, timeout_segundos
                     )
                 finally:
                     context.close()
@@ -2334,7 +2398,7 @@ class TradutorRPGGui(ctk.CTk):
                     self, nome, sugestoes, self._salvar_glossario_como_opcao
                 ),
             )
-        except Exception as erro:
+        except (PlaywrightError, RuntimeError, OSError, ValueError, TypeError) as erro:
             self.log(f"[ERRO ANÁLISE DE TERMOS] Falha ao analisar '{nome_livro}': {erro}")
             self.atualizar_status(f"Falha na análise de termos: {nome_livro}.")
             self.after(
@@ -2380,7 +2444,7 @@ class TradutorRPGGui(ctk.CTk):
         self._anexar_arquivo_direto(page, arquivo)
         time.sleep(4)
 
-        caixa_texto = page.locator('div[contenteditable="true"], rich-textarea div[role="textbox"]').first
+        caixa_texto = page.locator(SELETOR_CAIXA_TEXTO).first
         caixa_texto.click()
         caixa_texto.fill(prompt_traducao)
         time.sleep(1)
@@ -2532,7 +2596,7 @@ class TradutorRPGGui(ctk.CTk):
 
     def _enviar_prompt_mesmo_chat(self, page, prompt_texto: str):
         """Envia um novo prompt na conversa já aberta (usado no 2º turno do spread)."""
-        caixa_texto = page.locator('div[contenteditable="true"], rich-textarea div[role="textbox"]').first
+        caixa_texto = page.locator(SELETOR_CAIXA_TEXTO).first
         caixa_texto.click()
         caixa_texto.fill(prompt_texto)
         time.sleep(1)

@@ -153,6 +153,8 @@ Cada push para `main` executa os testes, prepara os pacotes Windows e publica um
 
 A primeira execução publica o baseline `1.0.0`. Depois, a versão segue SemVer e as mensagens dos commits: `feat:` aumenta a versão minor; `fix:` e outros commits aumentam patch; `!` no cabeçalho ou `BREAKING CHANGE:` aumenta major. A Action atualiza a versão exibida no aplicativo, esta seção e o changelog abaixo.
 
+Não atualize manualmente `version.py` ou a versão/changelog desta seção em branches de trabalho. Após o merge em `main`, a Action calcula o próximo incremento SemVer e atualiza esses arquivos automaticamente.
+
 O repositório precisa permitir que GitHub Actions escreva conteúdo (`contents: write`); regras de proteção de `main` também devem permitir o commit automático da versão.
 
 ---
