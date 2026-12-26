@@ -4,16 +4,46 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = ROOT / "version.py"
 README_FILE = ROOT / "README.md"
 VERSION_PATTERN = re.compile(r'^__version__ = "(?P<version>\d+\.\d+\.\d+)"$', re.MULTILINE)
-CONVENTIONAL_COMMIT_PATTERN = re.compile(
-    r"^(?:\((?P<legacy_type>[a-zA-Z]+)\)|(?P<type>[a-zA-Z]+)(?:\([^)]+\))?)(?P<breaking>!)?:\s+.+$"
-)
 CHANGELOG_START = "<!-- RELEASE_CHANGELOG:START -->"
 CHANGELOG_END = "<!-- RELEASE_CHANGELOG:END -->"
+
+
+def _parse_commit_type(prefix: str) -> str | None:
+    if prefix.startswith("("):
+        if not prefix.endswith(")"):
+            return None
+        commit_type = prefix[1:-1]
+    else:
+        commit_type, scope_separator, scope = prefix.partition("(")
+        if scope_separator and (
+            not scope.endswith(")") or not scope[:-1] or ")" in scope[:-1]
+        ):
+            return None
+        if not scope_separator and ")" in commit_type:
+            return None
+
+    if not commit_type.isascii() or not commit_type.isalpha():
+        return None
+    return commit_type
+
+
+def _parse_conventional_commit_header(header: str) -> tuple[str, bool] | None:
+    prefix, separator, subject = header.partition(":")
+    if not separator or not subject or not subject[0].isspace() or not subject.strip():
+        return None
+
+    is_breaking = prefix.endswith("!")
+    if is_breaking:
+        prefix = prefix[:-1]
+
+    commit_type = _parse_commit_type(prefix)
+    if commit_type is None:
+        return None
+    return commit_type, is_breaking
 
 
 def determine_bump(messages: list[str]) -> str:
@@ -22,16 +52,16 @@ def determine_bump(messages: list[str]) -> str:
 
     for message in messages:
         header = message.splitlines()[0]
-        match = CONVENTIONAL_COMMIT_PATTERN.match(header)
+        parsed_header = _parse_conventional_commit_header(header)
         if (
             re.search(r"^BREAKING CHANGE:", message, re.MULTILINE | re.IGNORECASE)
-            or (match and match.group("breaking"))
+            or (parsed_header and parsed_header[1])
         ):
             return "major"
 
     for message in messages:
-        match = CONVENTIONAL_COMMIT_PATTERN.match(message.splitlines()[0])
-        commit_type = (match.group("type") or match.group("legacy_type")).lower() if match else ""
+        parsed_header = _parse_conventional_commit_header(message.splitlines()[0])
+        commit_type = parsed_header[0].lower() if parsed_header else ""
         if commit_type == "feat":
             return "minor"
     return "patch"
@@ -101,7 +131,11 @@ def update_readme(readme: str, version: str, date: str, messages: list[str]) -> 
     if not match:
         raise ValueError("Os marcadores de changelog não foram encontrados no README.md.")
 
-    old_entries = re.findall(r"(?ms)^### .+?(?=^### |\Z)", match.group(2).strip())
+    old_entries = [
+        entry.strip()
+        for entry in re.split(r"(?m)(?=^### )", match.group(2).strip())
+        if entry.startswith("### ")
+    ]
     entries = [_changelog_entry(version, date, messages), *old_entries][:10]
     new_block = f"{match.group(1)}\n\n" + "\n\n".join(entry.strip() for entry in entries)
     new_block += f"\n\n{match.group(3)}"
@@ -122,7 +156,10 @@ def create_release_version(base: str, head: str) -> tuple[str, str, list[str]]:
 
     readme = README_FILE.read_text(encoding="utf-8")
     updated_readme = update_readme(
-        readme, version, datetime.now(timezone.utc).date().isoformat(), messages
+        readme,
+        version,
+        datetime.now(timezone.utc).date().isoformat(),  # noqa: UP017 - supports Python 3.10
+        messages,
     )
     VERSION_FILE.write_text(version_contents, encoding="utf-8")
     README_FILE.write_text(updated_readme, encoding="utf-8")
