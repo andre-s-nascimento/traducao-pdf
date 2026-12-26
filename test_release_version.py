@@ -15,7 +15,11 @@ from scripts.release_version import bump_version, determine_bump, update_readme
         (["(feat): adiciona recurso"], "minor"),
         (["fix: corrige tradução"], "patch"),
         (["docs: atualiza instruções"], "patch"),
+        (["feat(api(v2)): escopo com parêntese interno"], "patch"),
+        (["feat(): escopo vazio"], "patch"),
+        (["feat(scope)): escopo inválido"], "patch"),
         (["feat!: altera o formato de saída"], "major"),
+        (["(fix)!: altera o formato de saída"], "major"),
         (["feat: altera o formato\n\nBREAKING CHANGE: requer nova configuração"], "major"),
     ],
 )
