@@ -1,0 +1,1 @@
+"""Janelas e interface CustomTkinter."""

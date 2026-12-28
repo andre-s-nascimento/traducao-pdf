@@ -10,14 +10,13 @@ from PIL import Image
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from tradutor.persistencia import destino_atomico
-from tradutor_rpg_gui import (
+from tradutor.constantes import (
     PROMPT_IMAGEM_PADRAO,
     SUFIXO_TXT_ORIGINAL,
     SUFIXO_TXT_PTBR,
-    TradutorRPGGui,
-    _determinar_caminho_navegadores,
 )
+from tradutor.persistencia import destino_atomico
+from tradutor_rpg_gui import TradutorRPGGui, _determinar_caminho_navegadores
 
 
 @pytest.fixture
@@ -319,7 +318,7 @@ def test_analise_glossario_pode_continuar_do_lote_salvo(app_fake, tmp_path):
         return ""
 
     with (
-        patch("tradutor_rpg_gui.sync_playwright", side_effect=[primeiro_manager, segundo_manager]),
+        patch("tradutor.glossario.sync_playwright", side_effect=[primeiro_manager, segundo_manager]),
         patch.object(
             app_fake,
             "_consultar_gemini_terminologia",
@@ -403,7 +402,7 @@ def test_salvar_glossario_cria_opcao_separada_sem_alterar_prompt_atual(app_fake)
     app_fake.txt_prompt = MagicMock()
     nome_opcao = "Glossário para imagem do livro Livro RPG"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_glossario_como_opcao("Livro RPG", "skill: perícia")
 
     opcao = app_fake._obter_prompt_associado(nome_opcao, "imagem")
@@ -414,7 +413,7 @@ def test_salvar_glossario_cria_opcao_separada_sem_alterar_prompt_atual(app_fake)
     app_fake.txt_prompt.delete.assert_not_called()
     app_fake.txt_prompt.insert.assert_not_called()
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_glossario_como_opcao("Livro RPG", "skill: habilidade")
 
     opcao_atualizada = app_fake._obter_prompt_associado(nome_opcao, "imagem")
@@ -428,7 +427,7 @@ def test_salvar_glossario_usa_prompt_imagem_padrao_quando_livro_nao_tem_prompt(a
     app_fake.prompts_por_livro = {"imagem": {}, "texto": {}}
     nome_opcao = "Glossário para imagem do livro Livro Novo"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_glossario_como_opcao("Livro Novo", "term: tradução")
 
     opcao = app_fake._obter_prompt_associado(nome_opcao, "imagem")
@@ -491,7 +490,7 @@ def test_executar_geracao_pdf_a4(app_fake, tmp_path):
     _criar_imagem(img2, cor=(50, 50, 200), largura=200, altura=300)
     destino_pdf = tmp_path / "saida_A4.pdf"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._executar_geracao_pdf_a4([img1, img2], destino_pdf, (100, 140), "black")
 
     assert destino_pdf.exists()
@@ -533,7 +532,7 @@ def test_modo_imagem_copia_original_quando_sem_texto(app_fake):
     _criar_imagem(origem, cor=(30, 120, 60))
 
     page = _mock_page_para_resposta("Esta página é apenas uma imagem, não há texto para traduzir.")
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         app_fake._aguardar_e_processar_resposta(page, pdf_path, origem, destino, timeout_segundos=6, modo="imagem")
 
     assert destino.exists()
@@ -553,7 +552,7 @@ def test_modo_imagem_detecta_limite_cota(app_fake):
 # --- 8. Tratamento de falhas consecutivas ---
 def test_tratar_erro_pagina_para_apos_max_falhas(app_fake):
     arq = app_fake.pasta_entrada / "p1.jpg"
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         assert app_fake._tratar_erro_pagina(arq, TimeoutError("Timeout")) is False
         assert app_fake.rodando is True
         assert app_fake._tratar_erro_pagina(arq, TimeoutError("Timeout")) is True
@@ -609,7 +608,7 @@ def test_salvar_prompt_atual_associa_ao_livro_selecionado(app_fake, tmp_path):
     app_fake.txt_prompt = MagicMock()
     app_fake.txt_prompt.get.return_value = "Prompt personalizado"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_prompt_do_livro_atual()
 
     assert app_fake._obter_prompt_associado("Livro RPG", "imagem") == "Prompt personalizado"
@@ -789,7 +788,7 @@ def test_modo_texto_salva_arquivos_via_aguardar(app_fake):
     resposta = "=== ORIGINAL ===\nHi\n=== FIM_ORIGINAL ===\n=== TRADUCAO ===\nOi\n=== FIM_TRADUCAO ==="
 
     page = _mock_page_para_resposta(resposta)
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         app_fake._aguardar_e_processar_resposta(page, pdf_path, origem, destino, timeout_segundos=6, modo="texto")
 
     assert "Oi" in (app_fake.pasta_saida / f"T{SUFIXO_TXT_PTBR}").read_text(encoding="utf-8")
@@ -803,7 +802,7 @@ def test_executar_pausa_cadencia_e_log(app_fake, tmp_path):
     app_fake._gravar_linha_arquivo_log("Linha teste")
     assert "Linha teste" in app_fake.arquivo_log.read_text(encoding="utf-8")
 
-    with patch("tradutor_rpg_gui.time.sleep") as mock_sleep:
+    with patch("time.sleep") as mock_sleep:
         app_fake._executar_pausa_cadencia(processadas=2, tamanho_lote=2, minutos_pausa=0.05, progresso=0.5)
         assert mock_sleep.call_count == 3  # 3 segundos de pausa de lote
 
@@ -884,7 +883,7 @@ def test_processar_spread_imagens_dois_turnos(app_fake):
     app_fake._enviar_prompt_mesmo_chat = MagicMock()
     app_fake._aguardar_nova_imagem_turno = MagicMock()
 
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         qtd = app_fake._processar_spread_imagens(page, pdf_path, [(2, p2), (3, p3)], "prompt", 30)
 
     assert qtd == 2
@@ -985,7 +984,7 @@ def test_parar_durante_extracao_nao_processa_nem_arquiva(app_fake):
     app_fake._processar_lista_paginas = MagicMock()
     app_fake._verificar_e_arquivar_obra = MagicMock()
 
-    with patch("tradutor_rpg_gui.sync_playwright"):
+    with patch("tradutor.fluxo.sync_playwright"):
         app_fake.executar_fluxo(pdf_path, [1, 2, 3], "imagem", "prompt")
 
     app_fake._processar_lista_paginas.assert_not_called()
@@ -1005,7 +1004,7 @@ def test_falha_do_navegador_interrompe_sem_arquivar(app_fake, erro):
     pdf_path = _preparar_fluxo(app_fake)
     app_fake._anexar_e_enviar_prompt = MagicMock(side_effect=erro)
 
-    with patch("tradutor_rpg_gui.sync_playwright"), patch("time.sleep"):
+    with patch("tradutor.fluxo.sync_playwright"), patch("time.sleep"):
         app_fake.executar_fluxo(pdf_path, [1, 2, 3], "imagem", "prompt")
 
     assert app_fake._anexar_e_enviar_prompt.call_count == app_fake.max_falhas_consecutivas
