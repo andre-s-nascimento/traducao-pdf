@@ -155,7 +155,7 @@ Para encerrar a instância desse executável e recompilar em um único passo no 
 
 ## 📥 Versões e Releases
 
-**Versão atual:** `1.1.2`
+**Versão atual:** `1.1.3`
 
 Cada push para `main` executa os testes, prepara os pacotes Windows e publica um GitHub Release:
 
@@ -201,6 +201,12 @@ prompt_texto = Extraia todo o texto desta página anexada na língua original e 
 ## Changelog
 
 <!-- RELEASE_CHANGELOG:START -->
+
+### 1.1.3 — 2026-12-28
+- Merge pull request #4 from andre-s-nascimento/fix/retomada-persistencia-e-modularizacao
+- docs: atualiza README com a nova estrutura e a recuperação de arquivos
+- refactor: divide o aplicativo em módulos no pacote tradutor
+- fix: corrige retomada no spread, parada durante execução e gravação de arquivos
 
 ### 1.1.2 — 2026-12-26
 - Merge pull request #3 from andre-s-nascimento/fix/release-script-lint-warnings
