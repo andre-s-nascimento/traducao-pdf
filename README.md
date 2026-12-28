@@ -11,7 +11,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - **📝 Modo Texto (`.txt`):** Extrai o texto original e a tradução em PT-BR utilizando delimitadores (`=== ORIGINAL ===` / `=== TRADUCAO ===`), gravando de forma sincronizada nos arquivos `<livro>-org.txt` e `<livro>-ptbr.txt`. Mantém um prompt dedicado separado no `.ini`.
 - **Prompts salvos por livro:** Permite associar o prompt atual ao livro selecionado, com bibliotecas separadas para os modos Imagem e Texto. A associação é carregada automaticamente ao selecionar o PDF; um modal permite pesquisar prompts salvos pelo nome do livro.
 - **Interface redimensionável e temas:** A janela pode ser ajustada ao espaço disponível, o campo de prompt cresce junto com ela e o botão no topo alterna entre temas claro e escuro, salvando a preferência.
-- **Modo Página Dupla (Spread):** Opcional no modo imagem, envia a página par da esquerda e a página ímpar da direita juntas ao Gemini. A capa é processada isoladamente; os pares seguintes são agrupados como `(2, 3)`, `(4, 5)` e assim por diante, mantendo contexto, glossário e continuidade em dois turnos no mesmo chat.
+- **Modo Página Dupla (Spread):** Opcional no modo imagem, envia a página par da esquerda e a página ímpar da direita juntas ao Gemini. A capa é processada isoladamente; os pares seguintes são agrupados como `(2, 3)`, `(4, 5)` e assim por diante, mantendo contexto, glossário e continuidade em dois turnos no mesmo chat. Ao retomar, páginas já traduzidas são puladas e folhas em branco não são enviadas; se restar só uma página do par, ela é processada sozinha.
 - **Conversão Automática de PDF (`PyMuPDF`):** Extrai todas as páginas do livro selecionado em imagens `.jpg` de alta nitidez (200 DPI) com numeração sequencial padronizada (`<livro>-pagina-001.jpg`).
 - **Seleção Inteligente de Obras e Páginas:**
   - Bloqueia o início caso a pasta `./livro_pdf` esteja vazia, permitindo importar um PDF diretamente pela interface.
@@ -43,6 +43,7 @@ Aplicação desktop em Python com interface gráfica (**CustomTkinter**) que aut
   - Inclui o modal **📚 Traduzidos**, listando todas as obras concluídas, contagem de imagens, indicação de arquivos `.txt` e botão para abrir a pasta no Explorador de Arquivos.
 - **Configuração Persistente (`.ini`):** Salva diretórios, modo de operação, tamanho de lote, pausa, timeout, filtro de páginas e ambos os prompts em `tradutor_rpg_gui.ini`.
 - **Biblioteca de Prompts por Livro (`prompts_por_livro.json`):** Persiste as associações entre nome do livro, modo de operação e texto do prompt, sem alterar o arquivo `.ini`.
+- **Gravação segura e recuperação:** TXT, `.ini`, JSON e páginas traduzidas são escritos primeiro em um arquivo `.tmp` e só então substituem o original, evitando arquivos pela metade. Se o `.ini` ou o `prompts_por_livro.json` estiver inválido, o app avisa, preserva uma cópia como `<arquivo>.invalido-<data>` e abre com os valores padrão.
 
 ---
 
@@ -52,7 +53,17 @@ Todas as pastas e arquivos de controle são criados automaticamente no mesmo dir
 
 ```text
 tradutor_rpg/
-├── tradutor_rpg_gui.py          # Código-fonte principal (ou .exe compilado)
+├── tradutor_rpg_gui.py          # Ponto de entrada (ou .exe compilado)
+├── tradutor/                    # Implementação
+│   ├── constantes.py            # Cores, seletores do Gemini e prompts padrão
+│   ├── config.py                # .ini e biblioteca de prompts por livro
+│   ├── persistencia.py          # Gravação atômica e lock de arquivos
+│   ├── navegador.py             # Automação do Gemini (Playwright)
+│   ├── fluxo.py                 # Retomada, lotes, spreads e arquivamento
+│   ├── pdf.py                   # Extração de páginas, PDF A4 e reprocessamento
+│   ├── texto.py                 # Arquivos -org.txt / -ptbr.txt
+│   ├── glossario.py             # Rosetta Stone (análise de terminologia)
+│   └── ui/                      # Janela principal, ações e modais
 ├── version.py                   # Versão SemVer exibida no aplicativo
 ├── tradutor_rpg_gui.spec        # Especificação de empacotamento do PyInstaller
 ├── tradutor_rpg_gui.ini         # Arquivo de configurações persistentes
@@ -114,11 +125,11 @@ python tradutor_rpg_gui.py
 
 ## 🧪 Testes Automatizados
 
-O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota, configuração `.ini`, prompts por livro, localização do Chromium portátil e regras de versionamento/changelog.
+O projeto conta com testes unitários (`pytest` + `unittest.mock`) cobrindo seleção de páginas, extração/delimitadores de texto, reordenação e sincronização de TXT, contadores, detecção de página em branco, geração de PDF A4, tratamento de páginas sem texto/limite de cota, configuração `.ini`, prompts por livro, localização do Chromium portátil, retomada no modo spread, parada durante a extração, falhas do navegador, gravação segura, arquivos de configuração inválidos e regras de versionamento/changelog.
 
 ```bash
 pip install pytest pytest-cov
-pytest -v --cov=tradutor_rpg_gui --cov-report=term-missing
+pytest -v --cov=tradutor_rpg_gui --cov=tradutor --cov-report=term-missing
 ```
 
 ---
