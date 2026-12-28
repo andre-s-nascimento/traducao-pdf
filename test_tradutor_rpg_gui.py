@@ -1,4 +1,5 @@
 import configparser
+import os
 import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -6,14 +7,16 @@ from unittest.mock import MagicMock, patch
 import pymupdf as fitz
 import pytest
 from PIL import Image
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from tradutor_rpg_gui import (
+from tradutor.constantes import (
     PROMPT_IMAGEM_PADRAO,
     SUFIXO_TXT_ORIGINAL,
     SUFIXO_TXT_PTBR,
-    TradutorRPGGui,
-    _determinar_caminho_navegadores,
 )
+from tradutor.persistencia import destino_atomico
+from tradutor_rpg_gui import TradutorRPGGui, _determinar_caminho_navegadores
 
 
 @pytest.fixture
@@ -315,7 +318,7 @@ def test_analise_glossario_pode_continuar_do_lote_salvo(app_fake, tmp_path):
         return ""
 
     with (
-        patch("tradutor_rpg_gui.sync_playwright", side_effect=[primeiro_manager, segundo_manager]),
+        patch("tradutor.glossario.sync_playwright", side_effect=[primeiro_manager, segundo_manager]),
         patch.object(
             app_fake,
             "_consultar_gemini_terminologia",
@@ -399,7 +402,7 @@ def test_salvar_glossario_cria_opcao_separada_sem_alterar_prompt_atual(app_fake)
     app_fake.txt_prompt = MagicMock()
     nome_opcao = "Glossário para imagem do livro Livro RPG"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_glossario_como_opcao("Livro RPG", "skill: perícia")
 
     opcao = app_fake._obter_prompt_associado(nome_opcao, "imagem")
@@ -410,7 +413,7 @@ def test_salvar_glossario_cria_opcao_separada_sem_alterar_prompt_atual(app_fake)
     app_fake.txt_prompt.delete.assert_not_called()
     app_fake.txt_prompt.insert.assert_not_called()
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_glossario_como_opcao("Livro RPG", "skill: habilidade")
 
     opcao_atualizada = app_fake._obter_prompt_associado(nome_opcao, "imagem")
@@ -424,7 +427,7 @@ def test_salvar_glossario_usa_prompt_imagem_padrao_quando_livro_nao_tem_prompt(a
     app_fake.prompts_por_livro = {"imagem": {}, "texto": {}}
     nome_opcao = "Glossário para imagem do livro Livro Novo"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_glossario_como_opcao("Livro Novo", "term: tradução")
 
     opcao = app_fake._obter_prompt_associado(nome_opcao, "imagem")
@@ -487,7 +490,7 @@ def test_executar_geracao_pdf_a4(app_fake, tmp_path):
     _criar_imagem(img2, cor=(50, 50, 200), largura=200, altura=300)
     destino_pdf = tmp_path / "saida_A4.pdf"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._executar_geracao_pdf_a4([img1, img2], destino_pdf, (100, 140), "black")
 
     assert destino_pdf.exists()
@@ -529,7 +532,7 @@ def test_modo_imagem_copia_original_quando_sem_texto(app_fake):
     _criar_imagem(origem, cor=(30, 120, 60))
 
     page = _mock_page_para_resposta("Esta página é apenas uma imagem, não há texto para traduzir.")
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         app_fake._aguardar_e_processar_resposta(page, pdf_path, origem, destino, timeout_segundos=6, modo="imagem")
 
     assert destino.exists()
@@ -549,7 +552,7 @@ def test_modo_imagem_detecta_limite_cota(app_fake):
 # --- 8. Tratamento de falhas consecutivas ---
 def test_tratar_erro_pagina_para_apos_max_falhas(app_fake):
     arq = app_fake.pasta_entrada / "p1.jpg"
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         assert app_fake._tratar_erro_pagina(arq, TimeoutError("Timeout")) is False
         assert app_fake.rodando is True
         assert app_fake._tratar_erro_pagina(arq, TimeoutError("Timeout")) is True
@@ -605,7 +608,7 @@ def test_salvar_prompt_atual_associa_ao_livro_selecionado(app_fake, tmp_path):
     app_fake.txt_prompt = MagicMock()
     app_fake.txt_prompt.get.return_value = "Prompt personalizado"
 
-    with patch("tradutor_rpg_gui.messagebox.showinfo"):
+    with patch("tkinter.messagebox.showinfo"):
         app_fake._salvar_prompt_do_livro_atual()
 
     assert app_fake._obter_prompt_associado("Livro RPG", "imagem") == "Prompt personalizado"
@@ -785,7 +788,7 @@ def test_modo_texto_salva_arquivos_via_aguardar(app_fake):
     resposta = "=== ORIGINAL ===\nHi\n=== FIM_ORIGINAL ===\n=== TRADUCAO ===\nOi\n=== FIM_TRADUCAO ==="
 
     page = _mock_page_para_resposta(resposta)
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         app_fake._aguardar_e_processar_resposta(page, pdf_path, origem, destino, timeout_segundos=6, modo="texto")
 
     assert "Oi" in (app_fake.pasta_saida / f"T{SUFIXO_TXT_PTBR}").read_text(encoding="utf-8")
@@ -799,7 +802,7 @@ def test_executar_pausa_cadencia_e_log(app_fake, tmp_path):
     app_fake._gravar_linha_arquivo_log("Linha teste")
     assert "Linha teste" in app_fake.arquivo_log.read_text(encoding="utf-8")
 
-    with patch("tradutor_rpg_gui.time.sleep") as mock_sleep:
+    with patch("time.sleep") as mock_sleep:
         app_fake._executar_pausa_cadencia(processadas=2, tamanho_lote=2, minutos_pausa=0.05, progresso=0.5)
         assert mock_sleep.call_count == 3  # 3 segundos de pausa de lote
 
@@ -880,7 +883,7 @@ def test_processar_spread_imagens_dois_turnos(app_fake):
     app_fake._enviar_prompt_mesmo_chat = MagicMock()
     app_fake._aguardar_nova_imagem_turno = MagicMock()
 
-    with patch("tradutor_rpg_gui.time.sleep"):
+    with patch("time.sleep"):
         qtd = app_fake._processar_spread_imagens(page, pdf_path, [(2, p2), (3, p3)], "prompt", 30)
 
     assert qtd == 2
@@ -895,3 +898,203 @@ def test_processar_spread_imagens_dois_turnos(app_fake):
     assert chamada_esq["qtd_imagens_antes"] == 0
     assert chamada_dir["qtd_imagens_antes"] == 1
     assert app_fake.falhas_consecutivas == 0
+
+
+# --- 15. Retomada no modo Spread ---
+def _processar_spreads(app, pdf_path, paginas):
+    return app._processar_lista_spreads(
+        MagicMock(), pdf_path, paginas, len(paginas), app.pasta_saida / f"{pdf_path.stem} (traduzido)",
+        tamanho_lote=12, minutos_pausa=1, timeout_segundos=30, prompt_traducao="prompt",
+    )
+
+
+def test_spread_retoma_apos_erro_sem_regenerar_paginas_prontas(app_fake):
+    pdf_path = app_fake.pasta_pdf / "S.pdf"
+    paginas = [(n, app_fake.pasta_entrada / f"S-pagina-{n:03d}.jpg") for n in (2, 3)]
+    for _, arquivo in paginas:
+        _criar_imagem(arquivo, cor=(20, 20, 20))
+
+    def falhar_na_direita(_page, qtd_imagens_antes, destino, timeout_segundos):
+        if destino.name.startswith("S-pagina-003"):
+            raise TimeoutError("Timeout no 2º turno")
+        destino.write_bytes(b"png")
+
+    app_fake._anexar_multiplos_arquivos = MagicMock()
+    app_fake._enviar_prompt_mesmo_chat = MagicMock()
+    app_fake._aguardar_nova_imagem_turno = MagicMock(side_effect=falhar_na_direita)
+    app_fake._processar_pagina = MagicMock(return_value=True)
+
+    with patch("time.sleep"):
+        _processar_spreads(app_fake, pdf_path, paginas)
+        app_fake._anexar_multiplos_arquivos.reset_mock()
+        _processar_spreads(app_fake, pdf_path, paginas)
+
+    app_fake._anexar_multiplos_arquivos.assert_not_called()
+    app_fake._processar_pagina.assert_called_once()
+    assert app_fake._processar_pagina.call_args.args[2] == paginas[1][1]
+
+
+def test_spread_pula_arquivadas_e_resolve_folha_em_branco_sem_gemini(app_fake):
+    pdf_path = app_fake.pasta_pdf / "S.pdf"
+    paginas = [(n, app_fake.pasta_entrada / f"S-pagina-{n:03d}.jpg") for n in (2, 3)]
+    _criar_imagem(paginas[0][1], cor=(20, 20, 20))
+    _criar_imagem(paginas[1][1], cor=(255, 255, 255))
+    pasta_arquivada = app_fake.pasta_saida / "S (traduzido)"
+    pasta_arquivada.mkdir()
+    (pasta_arquivada / "S-pagina-002_pt.png").write_bytes(b"png")
+    app_fake._processar_spread_imagens = MagicMock()
+
+    assert _processar_spreads(app_fake, pdf_path, paginas) == 0
+
+    app_fake._processar_spread_imagens.assert_not_called()
+    assert (app_fake.pasta_saida / "S-pagina-003_pt.png").exists()
+
+
+@pytest.mark.parametrize("anteriores,processadas,segundos", [(3, 5, 3), (1, 3, 1)])
+def test_pausa_de_lote_no_spread_ao_cruzar_multiplo(app_fake, anteriores, processadas, segundos):
+    with patch("time.sleep") as mock_sleep:
+        app_fake._executar_pausa_cadencia(processadas, 4, 0.05, 0.5, anteriores)
+
+    # Lote cruzado: 3s de pausa programada; caso contrário, uma única pausa curta
+    assert mock_sleep.call_count == segundos
+
+
+# --- 16. Parada, navegador e concorrência ---
+def _preparar_fluxo(app, paginas: int = 3) -> Path:
+    pdf_path = app.pasta_pdf / "Fluxo.pdf"
+    with fitz.open() as doc:
+        for _ in range(paginas):
+            pagina = doc.new_page(width=200, height=300)
+            pagina.draw_rect(pagina.rect, color=(0, 0, 0), fill=(0.1, 0.1, 0.1))
+        doc.save(str(pdf_path))
+    app.entry_lote = MagicMock(get=MagicMock(return_value="12"))
+    app.entry_pausa = MagicMock(get=MagicMock(return_value="10"))
+    app.entry_timeout = MagicMock(get=MagicMock(return_value="30"))
+    app.var_switch_spread = MagicMock(get=MagicMock(return_value=0))
+    app._aguardar_login_usuario = MagicMock()
+    app._finalizar_ui = MagicMock()
+    return pdf_path
+
+
+def test_parar_durante_extracao_nao_processa_nem_arquiva(app_fake):
+    pdf_path = _preparar_fluxo(app_fake)
+    app_fake.atualizar_status = MagicMock(
+        side_effect=lambda texto, *_: setattr(app_fake, "rodando", not texto.startswith("Extraindo"))
+    )
+    app_fake._processar_lista_paginas = MagicMock()
+    app_fake._verificar_e_arquivar_obra = MagicMock()
+
+    with patch("tradutor.fluxo.sync_playwright"):
+        app_fake.executar_fluxo(pdf_path, [1, 2, 3], "imagem", "prompt")
+
+    app_fake._processar_lista_paginas.assert_not_called()
+    app_fake._verificar_e_arquivar_obra.assert_not_called()
+    app_fake._finalizar_ui.assert_called_once_with()
+    assert [p.name for p in app_fake.pasta_entrada.iterdir()] == ["Fluxo-pagina-001.jpg"]
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [
+        PlaywrightError("Target page, context or browser has been closed"),
+        PlaywrightTimeoutError("Timeout 15000ms exceeded."),
+    ],
+)
+def test_falha_do_navegador_interrompe_sem_arquivar(app_fake, erro):
+    pdf_path = _preparar_fluxo(app_fake)
+    app_fake._anexar_e_enviar_prompt = MagicMock(side_effect=erro)
+
+    with patch("tradutor.fluxo.sync_playwright"), patch("time.sleep"):
+        app_fake.executar_fluxo(pdf_path, [1, 2, 3], "imagem", "prompt")
+
+    assert app_fake._anexar_e_enviar_prompt.call_count == app_fake.max_falhas_consecutivas
+    assert pdf_path.exists()
+    assert list(app_fake.pasta_saida.iterdir()) == []
+    app_fake._finalizar_ui.assert_called_once_with()
+
+
+def test_nao_inicia_segunda_operacao_enquanto_thread_anterior_esta_viva(app_fake):
+    # Estado logo após clicar em Parar: rodando=False, mas a thread ainda não finalizou
+    app_fake.rodando = False
+    app_fake._operacao_ativa = True
+    app_fake.var_nome_pdf = MagicMock()
+    app_fake._selecionar_par_txt_terminologia = MagicMock()
+
+    with patch("tkinter.messagebox.showwarning") as aviso:
+        app_fake.iniciar_thread()
+        app_fake._iniciar_analise_terminologia()
+        app_fake._abrir_funcoes_texto()
+
+    app_fake.var_nome_pdf.get.assert_not_called()
+    app_fake._selecionar_par_txt_terminologia.assert_not_called()
+    assert aviso.call_count == 2
+    assert app_fake.rodando is False
+
+
+# --- 17. Persistência segura e arquivos inválidos ---
+def test_gravacao_interrompida_preserva_arquivo_anterior(tmp_path):
+    alvo = tmp_path / "Livro-pagina-001_pt.png"
+    alvo.write_bytes(b"versao-anterior")
+
+    with pytest.raises(OSError), destino_atomico(alvo) as temporario:
+        temporario.write_bytes(b"parcial")
+        raise OSError("disco cheio")
+
+    assert alvo.read_bytes() == b"versao-anterior"
+    assert list(tmp_path.iterdir()) == [alvo]
+
+
+def test_falha_na_substituicao_nao_corrompe_txt_reordenado(app_fake):
+    arquivo = app_fake.pasta_saida / f"Livro{SUFIXO_TXT_PTBR}"
+    original = f"{app_fake._cabecalho_pagina('Livro-pagina-001.jpg')}Um\n"
+    arquivo.write_text(original, encoding="utf-8")
+    blocos, _ = app_fake._parsear_blocos_txt(arquivo)
+    substituir = os.replace
+
+    def falhar_no_txt(origem, destino):
+        if Path(destino) == arquivo:
+            raise OSError("falha simulada")
+        substituir(origem, destino)
+
+    with patch("tradutor.persistencia.os.replace", side_effect=falhar_no_txt), pytest.raises(OSError):
+        app_fake._salvar_blocos_ordenados_txt(arquivo, blocos)
+
+    assert arquivo.read_text(encoding="utf-8") == original
+    assert not list(app_fake.pasta_saida.glob("*.tmp"))
+
+
+@pytest.mark.parametrize(
+    "conteudo",
+    [b"sem secao\n", b"[CONFIG]\ntema = dark\ntema = light\n", b"[CONFIG]\ntema = \xff\n"],
+)
+def test_ini_invalido_e_preservado_e_recriado(app_fake, tmp_path, conteudo):
+    app_fake.arquivo_ini = tmp_path / "tradutor_rpg_gui.ini"
+    app_fake.arquivo_ini.write_bytes(conteudo)
+
+    config = app_fake._carregar_ou_criar_ini()
+
+    assert config["CONFIG"]["modo_operacao"] == "imagem"
+    [copia] = tmp_path.glob("tradutor_rpg_gui.ini.invalido-*")
+    assert copia.read_bytes() == conteudo
+    assert len(app_fake._avisos_inicializacao) == 1
+
+
+def test_ini_aceita_prompt_com_porcentagem(app_fake, tmp_path):
+    app_fake.arquivo_ini = tmp_path / "tradutor_rpg_gui.ini"
+    config = app_fake._carregar_ou_criar_ini()
+
+    config["CONFIG"]["prompt_imagem"] = "Mantenha 100% do layout"
+    app_fake._gravar_ini(config)
+
+    assert app_fake._carregar_ou_criar_ini()["CONFIG"]["prompt_imagem"] == "Mantenha 100% do layout"
+
+
+@pytest.mark.parametrize("conteudo", [b"{ incompleto", b"[]", b"\xff\xfe"])
+def test_prompts_invalidos_nao_impedem_inicializacao(app_fake, conteudo):
+    app_fake.arquivo_prompts.write_bytes(conteudo)
+
+    assert app_fake._carregar_prompts_iniciais() == {"imagem": {}, "texto": {}}
+
+    assert not app_fake.arquivo_prompts.exists()
+    [copia] = app_fake.diretorio_base.glob("prompts_por_livro.json.invalido-*")
+    assert copia.read_bytes() == conteudo
