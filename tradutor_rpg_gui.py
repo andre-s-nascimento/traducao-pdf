@@ -3,6 +3,7 @@ import base64
 import configparser
 import contextlib
 import hashlib
+import io
 import json
 import os
 import random
@@ -18,6 +19,15 @@ from tkinter import filedialog, messagebox
 
 from PIL import Image, ImageOps
 
+from tradutor.persistencia import (
+    LOCK_ARQUIVOS,
+    anexar_texto_atomico,
+    copiar_atomico,
+    destino_atomico,
+    escrever_bytes_atomico,
+    escrever_texto_atomico,
+    preservar_arquivo_invalido,
+)
 from version import __version__
 
 try:
@@ -448,11 +458,12 @@ class TradutorRPGGui(ctk.CTk):
         self.minsize(880, 760)
         self.resizable(True, True)
 
+        self._avisos_inicializacao: list[str] = []
         self.config_ini = self._carregar_ou_criar_ini()
         tema_configurado = self.config_ini["CONFIG"].get("tema", "dark").strip().lower()
         self.tema_atual = tema_configurado if tema_configurado in ("light", "dark") else "dark"
         ctk.set_appearance_mode(self.tema_atual)
-        self.prompts_por_livro = self._carregar_prompts_por_livro()
+        self.prompts_por_livro = self._carregar_prompts_iniciais()
 
         self.pasta_pdf = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf"]).resolve()
         self.pasta_pdf_concluidos = (self.diretorio_base / self.config_ini["PASTAS"]["pasta_pdf_concluidos"]).resolve()
@@ -464,6 +475,7 @@ class TradutorRPGGui(ctk.CTk):
             pasta.mkdir(parents=True, exist_ok=True)
 
         self.rodando = False
+        self._operacao_ativa = False
         self.evento_login = threading.Event()
         self.pdfs_disponiveis: list[Path] = []
         self.total_paginas_pdf_atual = 0
@@ -480,6 +492,23 @@ class TradutorRPGGui(ctk.CTk):
 
         self._construir_interface()
         self._verificar_pdf_na_pasta()
+        self._exibir_avisos_inicializacao()
+
+    def _registrar_aviso_inicializacao(self, mensagem: str):
+        self.__dict__.setdefault("_avisos_inicializacao", []).append(mensagem)
+
+    def _exibir_avisos_inicializacao(self):
+        avisos = self._avisos_inicializacao
+        if not avisos:
+            return
+        for aviso in avisos:
+            self.log(f"[AVISO] {aviso}")
+        texto = "\n\n".join(avisos)
+        self.after(200, lambda: messagebox.showwarning("Arquivos de configuração inválidos", texto))
+
+    def _operacao_em_andamento(self) -> bool:
+        """Verdadeiro enquanto há thread de tradução/análise viva, mesmo depois de clicar em Parar."""
+        return self.rodando or self.__dict__.get("_operacao_ativa", False)
 
     def _tocar_alerta_sonoro(self, tipo: str = "sucesso"):
         """Emite aviso sonoro nativo do Windows ('login', 'sucesso' ou 'alerta')."""
@@ -501,9 +530,18 @@ class TradutorRPGGui(ctk.CTk):
             self.after(0, self.bell)
 
     def _carregar_ou_criar_ini(self) -> configparser.ConfigParser:
-        config = configparser.ConfigParser()
+        # Sem interpolação: prompts podem conter '%' (ex.: "mantenha 100% do layout")
+        config = configparser.ConfigParser(interpolation=None)
         if self.arquivo_ini.exists():
-            config.read(self.arquivo_ini, encoding="utf-8")
+            try:
+                config.read(self.arquivo_ini, encoding="utf-8")
+            except (configparser.Error, UnicodeDecodeError) as erro:
+                copia = preservar_arquivo_invalido(self.arquivo_ini)
+                self._registrar_aviso_inicializacao(
+                    f"'{self.arquivo_ini.name}' está inválido ({type(erro).__name__}) e foi preservado como "
+                    f"'{copia.name}'. As configurações padrão foram restauradas."
+                )
+                config = configparser.ConfigParser(interpolation=None)
 
         alterado = self._aplicar_defaults_ini(config, "PASTAS", {
             "pasta_pdf": "./livro_pdf",
@@ -527,10 +565,14 @@ class TradutorRPGGui(ctk.CTk):
         })
 
         if alterado or not self.arquivo_ini.exists():
-            with open(self.arquivo_ini, "w", encoding="utf-8") as f:
-                config.write(f)
+            self._gravar_ini(config)
 
         return config
+
+    def _gravar_ini(self, config: configparser.ConfigParser):
+        conteudo = io.StringIO()
+        config.write(conteudo)
+        escrever_texto_atomico(self.arquivo_ini, conteudo.getvalue())
 
     def _aplicar_defaults_ini(self, config: configparser.ConfigParser, secao: str, defaults: dict) -> bool:
         alterado = False
@@ -543,6 +585,19 @@ class TradutorRPGGui(ctk.CTk):
                 alterado = True
         return alterado
 
+    def _carregar_prompts_iniciais(self) -> dict[str, dict[str, str]]:
+        """Carrega a biblioteca sem impedir a abertura do app quando o conteúdo do JSON está inválido."""
+        try:
+            return self._carregar_prompts_por_livro()
+        except (ValueError, TypeError) as erro:
+            if isinstance(erro.__cause__, OSError):
+                raise
+            copia = preservar_arquivo_invalido(self.arquivo_prompts)
+            self._registrar_aviso_inicializacao(
+                f"{erro} O arquivo foi preservado como '{copia.name}' e a biblioteca de prompts começou vazia."
+            )
+            return {"imagem": {}, "texto": {}}
+
     def _carregar_prompts_por_livro(self) -> dict[str, dict[str, str]]:
         """Lê a biblioteca de prompts associada a livros, separada por modo."""
         if not self.arquivo_prompts.exists():
@@ -550,7 +605,7 @@ class TradutorRPGGui(ctk.CTk):
 
         try:
             dados = json.loads(self.arquivo_prompts.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as erro:
+        except (OSError, ValueError) as erro:  # ValueError cobre JSON e UTF-8 inválidos
             raise ValueError(f"Não foi possível carregar '{self.arquivo_prompts.name}': {erro}") from erro
 
         if not isinstance(dados, dict):
@@ -574,16 +629,17 @@ class TradutorRPGGui(ctk.CTk):
         if not nome_livro.strip() or not prompt.strip():
             raise ValueError("O nome do livro e o prompt não podem ficar vazios.")
 
-        prompts_modo = self.prompts_por_livro.setdefault(modo, {})
-        chave_existente = next(
-            (nome for nome in prompts_modo if nome.casefold() == nome_livro.casefold()),
-            nome_livro.strip(),
-        )
-        prompts_modo[chave_existente] = prompt.strip()
-        self.arquivo_prompts.write_text(
-            json.dumps(self.prompts_por_livro, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        with LOCK_ARQUIVOS:
+            prompts_modo = self.prompts_por_livro.setdefault(modo, {})
+            chave_existente = next(
+                (nome for nome in prompts_modo if nome.casefold() == nome_livro.casefold()),
+                nome_livro.strip(),
+            )
+            prompts_modo[chave_existente] = prompt.strip()
+            escrever_texto_atomico(
+                self.arquivo_prompts,
+                json.dumps(self.prompts_por_livro, ensure_ascii=False, indent=2) + "\n",
+            )
 
     def _obter_prompt_associado(self, nome_livro: str, modo: str) -> str | None:
         """Localiza prompt associado sem diferenciar maiúsculas e minúsculas."""
@@ -708,8 +764,7 @@ class TradutorRPGGui(ctk.CTk):
             self.config_ini["CONFIG"]["prompt_imagem"] = self.prompt_imagem_atual
         if not self._obter_prompt_associado(nome_livro, "texto"):
             self.config_ini["CONFIG"]["prompt_texto"] = self.prompt_texto_atual
-        with open(self.arquivo_ini, "w", encoding="utf-8") as f:
-            self.config_ini.write(f)
+        self._gravar_ini(self.config_ini)
 
     def _alternar_tema(self):
         self.tema_atual = "light" if self.tema_atual == "dark" else "dark"
@@ -1099,7 +1154,8 @@ class TradutorRPGGui(ctk.CTk):
                 pix_origem = None
                 self.atualizar_status(f"Montando PDF A4: página {idx}/{total}...", 0.5 + (idx / total) * 0.5)
 
-            doc_saida.save(str(destino_pdf), garbage=4, deflate=True)
+            with destino_atomico(destino_pdf) as temporario:
+                doc_saida.save(str(temporario), garbage=4, deflate=True)
             doc_saida.close()
 
             sucesso = True
@@ -1184,9 +1240,9 @@ class TradutorRPGGui(ctk.CTk):
         """Cria backup .bak.txt e grava os blocos ordenados numericamente no arquivo."""
         blocos_ordenados = sorted(blocos_unicos.values(), key=lambda item: item[0])
         backup_path = arquivo_txt.with_suffix(".bak.txt")
-        shutil.copy2(arquivo_txt, backup_path)
+        copiar_atomico(arquivo_txt, backup_path)
         texto_final = "\n" + "\n".join(bloco for _, bloco in blocos_ordenados)
-        arquivo_txt.write_text(texto_final, encoding="utf-8")
+        escrever_texto_atomico(arquivo_txt, texto_final)
         return len(blocos_ordenados), backup_path
 
     @staticmethod
@@ -1315,30 +1371,25 @@ class TradutorRPGGui(ctk.CTk):
         return dados
 
     def _gravar_progresso_glossario(self, dados: dict):
-        caminho_temporario = self.arquivo_progresso_glossario.with_name(
-            self.arquivo_progresso_glossario.name + ".tmp"
+        escrever_texto_atomico(
+            self.arquivo_progresso_glossario,
+            json.dumps(dados, ensure_ascii=False, indent=2) + "\n",
         )
-        try:
-            caminho_temporario.write_text(
-                json.dumps(dados, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            caminho_temporario.replace(self.arquivo_progresso_glossario)
-        finally:
-            caminho_temporario.unlink(missing_ok=True)
 
     def _salvar_progresso_glossario(self, nome_livro: str, progresso: dict):
-        dados = self._carregar_progresso_glossario()
-        dados["livros"][nome_livro.casefold()] = progresso
-        self._gravar_progresso_glossario(dados)
+        with LOCK_ARQUIVOS:
+            dados = self._carregar_progresso_glossario()
+            dados["livros"][nome_livro.casefold()] = progresso
+            self._gravar_progresso_glossario(dados)
 
     def _remover_progresso_glossario(self, nome_livro: str):
-        dados = self._carregar_progresso_glossario()
-        dados["livros"].pop(nome_livro.casefold(), None)
-        if dados["livros"]:
-            self._gravar_progresso_glossario(dados)
-        else:
-            self.arquivo_progresso_glossario.unlink(missing_ok=True)
+        with LOCK_ARQUIVOS:
+            dados = self._carregar_progresso_glossario()
+            dados["livros"].pop(nome_livro.casefold(), None)
+            if dados["livros"]:
+                self._gravar_progresso_glossario(dados)
+            else:
+                self.arquivo_progresso_glossario.unlink(missing_ok=True)
 
     @staticmethod
     def _criar_progresso_glossario(fingerprint: str, paginas: list[tuple[str, str, str]]) -> dict:
@@ -1469,7 +1520,7 @@ class TradutorRPGGui(ctk.CTk):
         return total_pags, backup_path, total_lidos - total_pags, 0
 
     def _abrir_funcoes_texto(self):
-        if self.rodando:
+        if self._operacao_em_andamento():
             messagebox.showwarning("Processo em andamento", "Aguarde o processo atual terminar antes de abrir as funções de texto.")
             return
         JanelaFuncoesTexto(
@@ -1557,7 +1608,7 @@ class TradutorRPGGui(ctk.CTk):
         return nome_livro, paginas, progresso, timeout_analise, paginas_sem_par
 
     def _iniciar_analise_terminologia(self):
-        if self.rodando:
+        if self._operacao_em_andamento():
             messagebox.showwarning("Processo em andamento", "Aguarde o processo atual terminar antes de analisar os termos.")
             return
 
@@ -1574,6 +1625,7 @@ class TradutorRPGGui(ctk.CTk):
         nome_livro, paginas, progresso, timeout_analise, paginas_sem_par = analise
 
         self.rodando = True
+        self._operacao_ativa = True
         self.evento_login.clear()
         self.btn_iniciar.configure(state="disabled")
         self.btn_escolher_pdf.configure(state="disabled")
@@ -1915,7 +1967,7 @@ class TradutorRPGGui(ctk.CTk):
         self.btn_parar.configure(state="disabled")
 
     def iniciar_thread(self):
-        if self.rodando:
+        if self._operacao_em_andamento():
             return
 
         nome_selecionado = self.var_nome_pdf.get()
@@ -1940,6 +1992,7 @@ class TradutorRPGGui(ctk.CTk):
         prompt_execucao = self.prompt_texto_atual if modo_execucao == "texto" else self.prompt_imagem_atual
 
         self.rodando = True
+        self._operacao_ativa = True
         self.evento_login.clear()
         self.btn_iniciar.configure(state="disabled")
         self.btn_escolher_pdf.configure(state="disabled")
@@ -1957,6 +2010,7 @@ class TradutorRPGGui(ctk.CTk):
     def _finalizar_ui(self):
         def _reset():
             self.rodando = False
+            self._operacao_ativa = False
             self.btn_escolher_pdf.configure(state="normal")
             self.dropdown_pdf.configure(state="normal")
             self.switch_modo.configure(state="normal")
@@ -1966,28 +2020,31 @@ class TradutorRPGGui(ctk.CTk):
             self._verificar_pdf_na_pasta()
         self.after(0, _reset)
 
-    def _extrair_paginas_do_pdf(self, pdf_path: Path) -> list[Path]:
+    def _extrair_paginas_do_pdf(self, pdf_path: Path) -> list[Path] | None:
+        """Extrai o livro inteiro. Retorna None se interrompido: uma lista parcial nunca representa a obra."""
         self.log(f"\nConvertendo PDF: {pdf_path.name}...")
-        doc = fitz.open(pdf_path)
-        total = len(doc)
-        digitos = max(3, len(str(total)))
         novas = 0
         paginas_do_livro = []
 
-        for i, page in enumerate(doc, start=1):
-            if not self.rodando:
-                break
-            nome_img = f"{pdf_path.stem}-pagina-{i:0{digitos}d}.jpg"
-            destino_img = self.pasta_entrada / nome_img
-            paginas_do_livro.append(destino_img)
+        with fitz.open(pdf_path) as doc:
+            total = len(doc)
+            digitos = max(3, len(str(total)))
 
-            if not destino_img.exists():
-                pix = page.get_pixmap(dpi=200)
-                pix.save(str(destino_img), output="jpeg", jpg_quality=95)
-                novas += 1
-                self.atualizar_status(f"Extraindo PDF: página {i}/{total}", i / total)
+            for i, page in enumerate(doc, start=1):
+                if not self.rodando:
+                    self.log(f"  -> Extração interrompida na página {i}/{total}.")
+                    return None
+                nome_img = f"{pdf_path.stem}-pagina-{i:0{digitos}d}.jpg"
+                destino_img = self.pasta_entrada / nome_img
+                paginas_do_livro.append(destino_img)
 
-        doc.close()
+                if not destino_img.exists():
+                    pix = page.get_pixmap(dpi=200)
+                    with destino_atomico(destino_img) as temporario:
+                        pix.save(str(temporario), output="jpeg", jpg_quality=95)
+                    novas += 1
+                    self.atualizar_status(f"Extraindo PDF: página {i}/{total}", i / total)
+
         self.log(f"  -> {novas} novas páginas extraídas (Total do livro: {total}).")
         return paginas_do_livro
 
@@ -2058,11 +2115,10 @@ class TradutorRPGGui(ctk.CTk):
         if modo == "texto":
             cabecalho = f"\n{'=' * 50}\nPÁGINA: {arquivo.name}\n{'=' * 50}\n[PÁGINA EM BRANCO]\n"
             for sufixo in (SUFIXO_TXT_ORIGINAL, SUFIXO_TXT_PTBR):
-                with open(self.pasta_saida / f"{pdf_path.stem}{sufixo}", "a", encoding="utf-8") as f:
-                    f.write(cabecalho)
+                anexar_texto_atomico(self.pasta_saida / f"{pdf_path.stem}{sufixo}", cabecalho)
             self.log(f"  -> [PÁGINA EM BRANCO] {motivo} Registrada nos arquivos .txt e avançando.")
         else:
-            shutil.copy2(arquivo, destino)
+            copiar_atomico(arquivo, destino)
             self.log(f"  -> [PÁGINA EM BRANCO] {motivo} Mantida como '{destino.name}' e avançando.")
 
     def _verificar_limite_atingido(self, page) -> str | None:
@@ -2113,15 +2169,14 @@ class TradutorRPGGui(ctk.CTk):
         # Evita duplicar entrada se a página já constar no arquivo
         marcador_pagina = f"PÁGINA: {nome_pagina}"
 
-        if not (arquivo_org.exists() and marcador_pagina in arquivo_org.read_text(encoding="utf-8")):
-            with open(arquivo_org, "a", encoding="utf-8") as f:
-                f.write(cabecalho + texto_org + "\n")
-            self.log(f"  -> Texto original anexado em: {arquivo_org.name}")
+        with LOCK_ARQUIVOS:
+            if not (arquivo_org.exists() and marcador_pagina in arquivo_org.read_text(encoding="utf-8")):
+                anexar_texto_atomico(arquivo_org, cabecalho + texto_org + "\n")
+                self.log(f"  -> Texto original anexado em: {arquivo_org.name}")
 
-        if not (arquivo_pt.exists() and marcador_pagina in arquivo_pt.read_text(encoding="utf-8")):
-            with open(arquivo_pt, "a", encoding="utf-8") as f:
-                f.write(cabecalho + texto_pt + "\n")
-            self.log(f"  -> Texto traduzido anexado em: {arquivo_pt.name}")
+            if not (arquivo_pt.exists() and marcador_pagina in arquivo_pt.read_text(encoding="utf-8")):
+                anexar_texto_atomico(arquivo_pt, cabecalho + texto_pt + "\n")
+                self.log(f"  -> Texto traduzido anexado em: {arquivo_pt.name}")
 
         return True
 
@@ -2158,11 +2213,13 @@ class TradutorRPGGui(ctk.CTk):
             btn_download.wait_for(state="visible", timeout=8000)
             with page.expect_download(timeout=60000) as download_info:
                 btn_download.click(force=True)
-            download_info.value.save_as(str(destino))
+            with destino_atomico(destino) as temporario:
+                download_info.value.save_as(str(temporario))
             return
 
         # 3. Último recurso: captura a imagem renderizada em alta resolução diretamente do elemento <img>
-        imagem_gerada.screenshot(path=str(destino), type="png")
+        with destino_atomico(destino) as temporario:
+            imagem_gerada.screenshot(path=str(temporario), type="png")
 
     def _baixar_imagem_visivel(self, page, imagem_gerada, destino: Path):
         """Aguarda a imagem renderizar por completo e extrai os bytes via navegador (com fallback de UI)."""
@@ -2187,7 +2244,7 @@ class TradutorRPGGui(ctk.CTk):
                     });
                 }""")
                 if bytes_b64:
-                    destino.write_bytes(base64.b64decode(bytes_b64))
+                    escrever_bytes_atomico(destino, base64.b64decode(bytes_b64))
                     return
             except (PlaywrightError, ValueError, OSError) as e:
                 self.log(f"  -> fetch direto falhou ({e}); usando fallback de UI.")
@@ -2653,7 +2710,7 @@ class TradutorRPGGui(ctk.CTk):
         )
         if any(termo in texto for termo in termos_sem_traducao):
             time.sleep(2.0)
-            fitz.Pixmap(str(arquivo)).save(str(destino))
+            escrever_bytes_atomico(destino, fitz.Pixmap(str(arquivo)).tobytes("png"))
             self.log(
                 f"  -> [SEM TEXTO / ARTE] Gemini informou que não há texto para traduzir. "
                 f"Original copiada como '{destino.name}' e avançando."
@@ -2686,8 +2743,14 @@ class TradutorRPGGui(ctk.CTk):
 
         raise TimeoutError(f"Timeout de {timeout_segundos}s aguardando resposta ({modo}) do Gemini.")
 
-    def _executar_pausa_cadencia(self, processadas: int, tamanho_lote: int, minutos_pausa: float, progresso: float):
-        if processadas % tamanho_lote == 0:
+    def _executar_pausa_cadencia(
+        self, processadas: int, tamanho_lote: int, minutos_pausa: float, progresso: float,
+        anteriores: int | None = None,
+    ):
+        """Pausa longa quando o total cruza um múltiplo do lote (no spread o total avança de 2 em 2)."""
+        if anteriores is None:
+            anteriores = processadas - 1
+        if processadas // tamanho_lote > anteriores // tamanho_lote:
             segundos_pausa = int(minutos_pausa * 60)
             self.log(f"\n--- LOTE DE {tamanho_lote} CONCLUÍDO. Pausando por {minutos_pausa} min ---")
             for s in range(segundos_pausa, 0, -1):
@@ -2858,7 +2921,8 @@ class TradutorRPGGui(ctk.CTk):
 
                 self.atualizar_status(f"Remontando PDF: pág. {idx}/{total}...", 0.7 + (idx / total) * 0.3)
 
-            doc_saida.save(str(destino_pdf), garbage=4, deflate=True)
+            with destino_atomico(destino_pdf) as temporario:
+                doc_saida.save(str(temporario), garbage=4, deflate=True)
             doc_saida.close()
 
             sucesso = True
@@ -2884,9 +2948,28 @@ class TradutorRPGGui(ctk.CTk):
             self._tocar_alerta_sonoro(tipo="sucesso" if sucesso else "alerta")
             self.after(0, lambda: self.btn_reprocessar_pdf.configure(state="normal"))
 
+    def _filtrar_pendentes_do_spread(
+        self, pdf_path: Path, par: list[tuple[int, Path]], total_livro: int, pasta_arquivada: Path
+    ) -> list[tuple[int, Path]]:
+        """Descarta páginas do spread já traduzidas e resolve folhas em branco sem consultar o Gemini."""
+        pendentes: list[tuple[int, Path]] = []
+        for num_pagina, arquivo in par:
+            if self._pagina_ja_processada(pdf_path, arquivo, pasta_arquivada, "imagem"):
+                self.log(f"[Pág. {num_pagina}/{total_livro}] Pulando {arquivo.name} (já processada no modo imagem).")
+            elif self._imagem_em_branco(arquivo):
+                destino = self.pasta_saida / f"{arquivo.stem}_pt.png"
+                self._tratar_pagina_em_branco(
+                    pdf_path, arquivo, destino, "imagem", "Folha em branco detectada automaticamente."
+                )
+                self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
+            else:
+                pendentes.append((num_pagina, arquivo))
+        return pendentes
+
     def _processar_lista_spreads(
         self, page, pdf_path: Path, arquivos_filtrados: list[tuple[int, Path]], total_livro: int,
-        tamanho_lote: int, minutos_pausa: float, timeout_segundos: int, prompt_traducao: str
+        pasta_arquivada: Path, tamanho_lote: int, minutos_pausa: float, timeout_segundos: int,
+        prompt_traducao: str
     ) -> int:
         """Processa a obra em pares de página dupla (spread) no modo imagem."""
         grupos = self._agrupar_em_spreads(arquivos_filtrados, total_livro)
@@ -2894,14 +2977,18 @@ class TradutorRPGGui(ctk.CTk):
         for idx_grupo, par in enumerate(grupos, start=1):
             if not self.rodando:
                 break
-            self.log(f"[SPREAD {idx_grupo}/{len(grupos)}] Processando {[n for n, _ in par]}...")
+            pendentes = self._filtrar_pendentes_do_spread(pdf_path, par, total_livro, pasta_arquivada)
+            if not pendentes:
+                continue
+            self.log(f"[SPREAD {idx_grupo}/{len(grupos)}] Processando {[n for n, _ in pendentes]}...")
+            anteriores = processadas_sessao
             processadas_sessao += self._processar_spread_imagens(
-                page, pdf_path, par, prompt_traducao, timeout_segundos
+                page, pdf_path, pendentes, prompt_traducao, timeout_segundos
             )
             self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
-            if self.rodando and idx_grupo < len(grupos):
+            if self.rodando and processadas_sessao > anteriores and idx_grupo < len(grupos):
                 self._executar_pausa_cadencia(
-                    processadas_sessao, tamanho_lote, minutos_pausa, idx_grupo / len(grupos)
+                    processadas_sessao, tamanho_lote, minutos_pausa, idx_grupo / len(grupos), anteriores
                 )
         return processadas_sessao
 
@@ -2938,6 +3025,9 @@ class TradutorRPGGui(ctk.CTk):
 
                 self.falhas_consecutivas = 0
                 todos_arquivos = self._extrair_paginas_do_pdf(pdf_path)
+                if todos_arquivos is None:
+                    context.close()
+                    return
                 total_livro = len(todos_arquivos)
                 self._atualizar_contadores_progresso(pdf_path.stem, total_livro)
 
@@ -2952,7 +3042,7 @@ class TradutorRPGGui(ctk.CTk):
                 if modo == "imagem" and self.var_switch_spread.get() == 1:
                     processadas_sessao = self._processar_lista_spreads(
                         page, pdf_path, arquivos_filtrados, total_livro,
-                        tamanho_lote, minutos_pausa, timeout_segundos, prompt_traducao
+                        pasta_arquivada, tamanho_lote, minutos_pausa, timeout_segundos, prompt_traducao
                     )
                 else:
                     processadas_sessao = self._processar_lista_paginas(
